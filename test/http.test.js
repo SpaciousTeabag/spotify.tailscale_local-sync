@@ -6,6 +6,7 @@ import vm from 'node:vm';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { startTestDaemon, makeDefaultLibrary, TMP_ROOT } from './helpers/harness.js';
 import { makeMp3 } from './helpers/fixtures.js';
+import { createRequestHandler } from '../daemon/lib/routes.js';
 
 let daemon;
 let musicDir;
@@ -56,6 +57,28 @@ function rawRequest(urlPath, { method = 'GET', headers = {} } = {}) {
     req.on('error', reject);
     req.end();
   });
+}
+
+/** Minimal ServerResponse stand-in for direct handler tests. */
+function createResponse() {
+  return {
+    status: null,
+    headers: {},
+    body: '',
+    headersSent: false,
+    setHeader(name, value) {
+      this.headers[name.toLowerCase()] = value;
+    },
+    writeHead(status, headers = {}) {
+      this.status = status;
+      this.headersSent = true;
+      for (const [name, value] of Object.entries(headers)) this.headers[name.toLowerCase()] = value;
+    },
+    end(body = '') {
+      this.body = String(body ?? '');
+    },
+    destroy() {},
+  };
 }
 
 describe('GET /health', () => {
@@ -149,6 +172,27 @@ describe('setup API', () => {
     const response = await fetch(`${daemon.baseUrl}/api/extension/install`, { method: 'POST' });
     assert.equal(response.status, 400);
     assert.equal((await response.json()).error.code, 'MISSING_HEADER');
+  });
+
+  it('refuses setup actions from a non-loopback client even with the header', async () => {
+    const handler = createRequestHandler({
+      config: { allowOrigins: ['*'], logLevel: 'info', wsPath: '/ws', nodeName: 'test', port: 47821, bind: '127.0.0.1', extensions: [] },
+      library: { stats: () => ({}), dirs: [], publicTracks: () => [], search: () => [], getRecord: () => null, publicTrack: () => ({}) },
+      hubProvider: () => null,
+      portProvider: () => 47821,
+      startedAt: Date.now(),
+      version: 'test',
+      tailscaleIps: [],
+      logger: { info() {}, warn() {}, error() {}, debug() {} },
+      setup: { role: () => 'auto', setRole: () => 'auto' },
+    });
+    const response = createResponse();
+    await handler(
+      { method: 'GET', url: '/api/role', headers: { 'x-local-sync': '1' }, socket: { remoteAddress: '100.64.0.9' } },
+      response,
+    );
+    assert.equal(response.status, 403);
+    assert.equal(JSON.parse(response.body).error.code, 'LOCAL_ONLY');
   });
 
   it('rejects GET on setup actions', async () => {
@@ -728,7 +772,7 @@ describe('extension presence beacon', () => {
     assert.equal(before.extension.seenAt, null);
 
     const hello = await fetch(
-      `${daemon.baseUrl}/here?node=test-node&version=1.0.0&mode=host&stage=settled&ui=topbar&mounted=1&rect=1000,12%2024x24&parent=main-actionButtons&offset=yes&reconnects=3&lastClose=1006`,
+      `${daemon.baseUrl}/here?node=test-node&version=1.0.0&mode=host&stage=settled&ui=topbar&mounted=1&rect=1000,12%2024x24&parent=main-actionButtons&offset=yes&reconnects=3&lastClose=1006&acting=listener&sourceNode=node-a&playing=0&uri=spotify%3Atrack%3Aabc&positionMs=42000&audio=1&audioPaused=0&audioTime=43000&audioDuration=180000`,
     );
     assert.equal(hello.status, 204);
 
@@ -745,6 +789,15 @@ describe('extension presence beacon', () => {
     assert.equal(after.extension.offsetParent, 'yes');
     assert.equal(after.extension.reconnects, 3);
     assert.equal(after.extension.lastClose, '1006');
+    assert.equal(after.extension.acting, 'listener');
+    assert.equal(after.extension.sourceNode, 'node-a');
+    assert.equal(after.extension.playing, false);
+    assert.equal(after.extension.uri, 'spotify:track:abc');
+    assert.equal(after.extension.positionMs, 42000);
+    assert.equal(after.extension.audio, true);
+    assert.equal(after.extension.audioPaused, false);
+    assert.equal(after.extension.audioTime, 43000);
+    assert.equal(after.extension.audioDuration, 180000);
     assert.equal(typeof after.extension.seenAt, 'number');
   });
 });

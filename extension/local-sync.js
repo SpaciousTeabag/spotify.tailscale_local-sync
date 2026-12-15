@@ -42,6 +42,16 @@
   const SILENCE_TIMEOUT_MS = 45000;
   const NEGATIVE_RESOLVE_TTL_MS = 30000;
   const LOCAL_URI_PREFIX = 'spotify:local:';
+  const PRESENCE_TICK_MS = 2000;
+  // Transport events that may take the playback floor from another node.
+  const TAKEOVER_EVENTS = new Set(['PLAY', 'SEEK', 'TRACK_CHANGE']);
+  // After claiming the floor optimistically, ignore in-flight frames from the
+  // previous source while the hub processes our event.
+  const CLAIM_PENDING_MS = 1200;
+  // Programmatic Spotify calls (playUri/play) echo back as player events; don't
+  // mistake them for the user pressing play.
+  const PLAYER_GUARD_MS = 800;
+  const STREAM_BASE_TTL_MS = 15000;
 
   const DEFAULT_SETTINGS = {
     mode: 'off', // 'off' | 'host' | 'guest'
@@ -257,6 +267,8 @@
     detail: '',
     guests: 0,
     hostNode: null,
+    sourceNode: null,
+    actingAs: 'idle', // idle | source | listener
     libraryTracks: null,
     guestUrl: null,
     daemonReachable: null,
@@ -268,6 +280,14 @@
   let modal = null; // { content, render }
   let overlay = null;
   let presenceTimer = null;
+  let presenceInterval = null;
+
+  // Playback floor: either node may be the source; the hub echoes the accepted
+  // SYNC_STATE to every client (including the sender, which confirms the claim).
+  let activeSourceNode = null;
+  let claimPendingUntil = 0;
+  let playerGuardUntil = 0;
+  let localStreamBaseCache = { base: '', at: 0, value: null };
 
   // ---------------------------------------------------------------------------
   // websocket client with exponential backoff
@@ -374,7 +394,7 @@
 
     /** Send a frame if the socket is open. */
     send(frame) {
-      this.#send(frame);
+      return this.#send(frame);
     }
 
     #send(frame) {
@@ -523,6 +543,62 @@
   // ---------------------------------------------------------------------------
   // host engine
   // ---------------------------------------------------------------------------
+
+  function ownClient() {
+    return hostEngine.client ?? guestEngine.client;
+  }
+
+  function isSource() {
+    return Boolean(activeSourceNode) && activeSourceNode === localNodeName();
+  }
+
+  function isListening() {
+    return Boolean(activeSourceNode) && !isSource();
+  }
+
+  function setActingRole() {
+    const acting = isSource() ? 'source' : (isListening() ? 'listener' : 'idle');
+    const changed = status.actingAs !== acting || status.sourceNode !== activeSourceNode;
+    status.actingAs = acting;
+    status.sourceNode = activeSourceNode;
+    if (changed) {
+      renderTopbar();
+      modal?.render();
+      announcePresence('state');
+    }
+  }
+
+  function guardPlayerCalls() {
+    playerGuardUntil = Date.now() + PLAYER_GUARD_MS;
+  }
+
+  function playerIsGuarded() {
+    return Date.now() < playerGuardUntil;
+  }
+
+  /** HTTPS origin this PC's daemon is served on (guestUrl), cached briefly. */
+  async function resolveLocalStreamBase(force = false) {
+    const base = normalizeBaseUrl(settings.hostBase, DEFAULT_PORT);
+    if (!base) return null;
+    const now = Date.now();
+    if (!force && localStreamBaseCache.base === base && now - localStreamBaseCache.at < STREAM_BASE_TTL_MS) {
+      return localStreamBaseCache.value;
+    }
+    let value = null;
+    try {
+      const response = await fetch(`${base}/health`, { cache: 'no-store' });
+      if (response.ok) {
+        const body = await response.json();
+        if (body?.service === 'tailscale-local-sync' && typeof body.guestUrl === 'string') {
+          value = normalizeBaseUrl(body.guestUrl, DEFAULT_PORT) || null;
+        }
+      }
+    } catch {
+      /* daemon may be down or remote (a listener-only install) */
+    }
+    localStreamBaseCache = { base, at: now, value };
+    return value;
+  }
 
   const hostEngine = {
     client: null,
@@ -843,28 +919,42 @@
       trackType,
       spotifyUri: uri,
       localTrackId,
+      streamBase: trackType === 'local' ? await resolveLocalStreamBase() : null,
       metadata,
     };
   }
 
   async function sendState(event = 'PROGRESS') {
-    if (!hostEngine.client || status.phase !== 'hosting') return;
+    const client = ownClient();
+    if (!client) return false;
+    if (!isSource() && !TAKEOVER_EVENTS.has(event)) return false;
     if (hostEngine.sending) {
       hostEngine.pending = event;
-      return;
+      return false;
     }
     hostEngine.sending = true;
     try {
       const payload = await buildHostPayload();
-      if (payload) {
-        payload.event = event;
-        hostEngine.client.send({ type: 'SYNC_STATE', timestamp: Date.now(), payload });
-        hostEngine.lastSentAt = Date.now();
-        hostEngine.lastUri = payload.spotifyUri;
-        hostEngine.lastPosition = payload.positionMs;
+      if (!payload) return false;
+      payload.event = event;
+      const sourceAtSend = activeSourceNode;
+      if (sourceAtSend !== localNodeName() && !TAKEOVER_EVENTS.has(event)) return false;
+      const sent = client.send({ type: 'SYNC_STATE', timestamp: Date.now(), payload });
+      if (!sent) return false;
+      hostEngine.lastSentAt = Date.now();
+      hostEngine.lastUri = payload.spotifyUri;
+      hostEngine.lastPosition = payload.positionMs;
+      if (TAKEOVER_EVENTS.has(event) && activeSourceNode !== localNodeName()) {
+        activeSourceNode = localNodeName();
+        claimPendingUntil = Date.now() + CLAIM_PENDING_MS;
+        teardownLocalAudio();
+        hideOverlay();
+        setActingRole();
       }
+      return true;
     } catch (error) {
       log('sendState failed', error);
+      return false;
     } finally {
       hostEngine.sending = false;
       const pending = hostEngine.pending;
@@ -873,9 +963,45 @@
     }
   }
 
+  /**
+   * A listener's user pressed play (or picked a track/seeked). Claim the floor
+   * before sending so any in-flight frames from the previous source are ignored.
+   */
+  function claimFloor(event) {
+    if (!ownClient()) return false;
+    if (!TAKEOVER_EVENTS.has(event)) return false;
+    if (!isSource()) {
+      activeSourceNode = localNodeName();
+      claimPendingUntil = Date.now() + CLAIM_PENDING_MS;
+      teardownLocalAudio();
+      hideOverlay();
+      setActingRole();
+    }
+    return sendState(event);
+  }
+
+  function handleIncomingSyncState(frame) {
+    const payload = frame?.payload;
+    if (!payload || typeof payload !== 'object') return;
+    const sourceNode = typeof payload.sourceNode === 'string' && payload.sourceNode ? payload.sourceNode : null;
+    if (sourceNode && sourceNode === localNodeName()) {
+      activeSourceNode = localNodeName();
+      claimPendingUntil = 0;
+      setActingRole();
+      return;
+    }
+    // We just claimed the floor locally; the hub will confirm it when it
+    // processes our transport event. Ignore the previous source's in-flight frames.
+    if (isSource() && Date.now() < claimPendingUntil) return;
+    if (sourceNode) activeSourceNode = sourceNode;
+    status.hostNode = sourceNode || status.hostNode;
+    setActingRole();
+    handleGuestState(frame);
+  }
+
   /** Detect an unexpected jump (user scrubbed) and treat it as a seek. */
   function hostTick() {
-    if (status.phase !== 'hosting') return;
+    if (!isSource() || !ownClient()) return;
     const item = playerItem();
     if (!item?.uri) return;
     if (String(item.uri) !== hostEngine.lastUri) {
@@ -897,13 +1023,19 @@
     if (!player?.addEventListener || hostEngine.attached) return;
     hostEngine.attached = true;
     player.addEventListener('songchange', () => {
-      if (status.phase === 'hosting') sendState('TRACK_CHANGE');
+      if (isSource()) sendState('TRACK_CHANGE');
+      else if (!playerIsGuarded() && playerItem()?.uri) claimFloor('TRACK_CHANGE');
     });
     player.addEventListener('onplaypause', () => {
-      if (status.phase === 'hosting') sendState(playerPlaying() ? 'PLAY' : 'PAUSE');
+      if (isSource()) {
+        sendState(playerPlaying() ? 'PLAY' : 'PAUSE');
+        return;
+      }
+      if (playerIsGuarded()) return;
+      if (playerPlaying()) claimFloor('PLAY');
     });
     player.addEventListener('onprogress', () => {
-      if (status.phase !== 'hosting') return;
+      if (!isSource()) return;
       if (Date.now() - hostEngine.lastSentAt >= HOST_TICK_MS) sendState('PROGRESS');
     });
   }
@@ -931,6 +1063,9 @@
     hostEngine.client = new SyncClient({
       role: 'host',
       onOpen: () => {
+        activeSourceNode = localNodeName();
+        claimPendingUntil = 0;
+        setActingRole();
         setPhase('hosting');
         notify('Hosting your local library');
         refreshDaemonInfo();
@@ -938,6 +1073,11 @@
       },
       onClose: ({ code, reason }) => {
         if (settings.mode !== 'host') return;
+        activeSourceNode = null;
+        claimPendingUntil = 0;
+        setActingRole();
+        teardownLocalAudio();
+        hideOverlay();
         if (code === 4003) {
           setPhase('error', 'another host is connected');
           notify('Another machine is already hosting', true);
@@ -961,17 +1101,30 @@
         if (frame.type === 'GUEST_JOINED') {
           status.guests = frame.payload?.guests ?? 0;
           notify(`Guest joined: ${frame.payload?.nodeName ?? 'unknown'}`);
-          setPhase('hosting');
-          sendState('TRACK_CHANGE');
+          if (isSource()) {
+            setPhase('hosting');
+            sendState('TRACK_CHANGE');
+          }
           return;
         }
         if (frame.type === 'GUEST_LEFT') {
           status.guests = frame.payload?.guests ?? 0;
+          if (isListening() && frame.payload?.nodeName === activeSourceNode) {
+            activeSourceNode = null;
+            setActingRole();
+            teardownLocalAudio();
+            hideOverlay();
+          }
           setPhase('hosting');
           return;
         }
         if (frame.type === 'REQUEST_STATE') {
-          sendState('TRACK_CHANGE');
+          if (isSource()) sendState('TRACK_CHANGE');
+          return;
+        }
+        // Guest-sourced sessions answer late joiners in joinSession's handler.
+        if (frame.type === 'SYNC_STATE') {
+          handleIncomingSyncState(frame);
         }
       },
     });
@@ -980,17 +1133,19 @@
     setPhase('connecting', 'starting host session');
     hostEngine.client.connect(wsUrlFor(base));
     hostAttachListeners();
-    if (hostEngine.timer) clearInterval(hostEngine.timer);
-    hostEngine.timer = setInterval(hostTick, HOST_TICK_MS);
+    ensureSourceTimer();
   }
 
   function stopHosting({ silent = false } = {}) {
-    if (hostEngine.timer) clearInterval(hostEngine.timer);
-    hostEngine.timer = null;
     hostEngine.client?.destroy();
     hostEngine.client = null;
     hostEngine.lastUri = null;
     hostEngine.lastSentAt = 0;
+    activeSourceNode = null;
+    claimPendingUntil = 0;
+    setActingRole();
+    teardownLocalAudio();
+    hideOverlay();
     settings.mode = 'off';
     saveSettings();
     if (!silent) {
@@ -1010,12 +1165,21 @@
     lastState: null,
     lastStateAt: 0,
     currentLocalId: null,
+    streamBase: null,
     nativePausedByUs: false,
     needsGesture: false,
     buffering: false,
     durationMs: null,
     missedUri: null,
   };
+
+  function ensureSourceTimer() {
+    if (!hostEngine.timer) hostEngine.timer = setInterval(hostTick, HOST_TICK_MS);
+  }
+
+  function ensureGuestTimer() {
+    if (!guestEngine.tickTimer) guestEngine.tickTimer = setInterval(guestTick, GUEST_TICK_MS);
+  }
 
   function ensureAudioElement() {
     if (guestEngine.audio) return guestEngine.audio;
@@ -1118,7 +1282,9 @@
     const current = playerItem()?.uri ?? null;
     if (current !== payload.spotifyUri) {
       try {
+        guardPlayerCalls();
         await player.playUri(payload.spotifyUri);
+        guardPlayerCalls();
       } catch (error) {
         notify(`Could not start "${payload.metadata?.title || 'track'}"`, true);
         log('playUri failed', error);
@@ -1134,7 +1300,10 @@
       }
     }
     try {
-      if (payload.isPlaying && !player.isPlaying()) player.play();
+      if (payload.isPlaying && !player.isPlaying()) {
+        guardPlayerCalls();
+        player.play();
+      }
       if (!payload.isPlaying && player.isPlaying()) player.pause();
     } catch (error) {
       log('play/pause failed', error);
@@ -1143,7 +1312,8 @@
 
   function loadLocalTrack(payload, receivedAt) {
     const audio = ensureAudioElement();
-    const base = normalizeBaseUrl(settings.joinBase, DEFAULT_PORT);
+    const base = normalizeBaseUrl(payload.streamBase || settings.joinBase, DEFAULT_PORT);
+    guestEngine.streamBase = base;
     const trackId = payload.localTrackId;
     guestEngine.currentLocalId = trackId;
     guestEngine.needsGesture = false;
@@ -1239,7 +1409,7 @@
 
   /** Periodic drift correction and native-player guard. */
   function guestTick() {
-    if (status.phase !== 'connected') return;
+    if (!isListening()) return;
     const payload = guestEngine.lastState;
     if (!payload || payload.trackType !== 'local' || !guestEngine.currentLocalId) return;
     const audio = guestEngine.audio;
@@ -1289,6 +1459,9 @@
       onClose: ({ reason }) => {
         if (settings.mode !== 'guest') return;
         setPhase('connecting', reason || 'connection lost');
+        activeSourceNode = null;
+        claimPendingUntil = 0;
+        setActingRole();
         teardownLocalAudio();
         renderOverlay();
       },
@@ -1313,7 +1486,10 @@
               status.hostNode = frame.payload?.sourceNode ?? status.hostNode;
               setPhase('connected');
             }
-            handleGuestState(frame);
+            handleIncomingSyncState(frame);
+            break;
+          case 'REQUEST_STATE':
+            if (isSource()) sendState('TRACK_CHANGE');
             break;
           case 'SESSION_END':
             teardownLocalAudio();
@@ -1333,6 +1509,9 @@
     });
     // Set the phase before connecting so a synchronous failure is not hidden.
     setPhase('connecting', 'joining…');
+    hostAttachListeners();
+    ensureSourceTimer();
+    ensureGuestTimer();
     guestEngine.client.connect(wsUrlFor(base));
   }
 
@@ -1345,13 +1524,15 @@
   }
 
   function stopGuest({ silent = false } = {}) {
-    if (guestEngine.tickTimer) clearInterval(guestEngine.tickTimer);
-    guestEngine.tickTimer = null;
     guestEngine.client?.destroy();
     guestEngine.client = null;
     guestEngine.lastState = null;
     guestEngine.lastStateAt = 0;
     guestEngine.missedUri = null;
+    guestEngine.streamBase = null;
+    activeSourceNode = null;
+    claimPendingUntil = 0;
+    setActingRole();
     teardownLocalAudio();
     hideOverlay();
     settings.mode = 'off';
@@ -1517,9 +1698,9 @@
       return;
     }
     const payload = guestEngine.lastState;
-    const isLocal = status.phase === 'connected' && payload?.trackType === 'local';
+    const isLocal = isListening() && payload?.trackType === 'local';
     if (!isLocal || !guestEngine.currentLocalId) {
-      if (status.phase === 'connected' && payload?.trackType === 'local' && !payload.localTrackId) {
+      if (isListening() && payload?.trackType === 'local' && !payload.localTrackId) {
         // Local track missing from the host library: keep a small warning card.
         buildOverlay();
         if (!overlay) return;
@@ -1543,9 +1724,10 @@
 
     // Local files usually have no Spotify artwork, so fall back to the art the
     // host daemon extracted from the file's own tags.
+    const streamBase = normalizeBaseUrl(payload.streamBase || guestEngine.streamBase || settings.joinBase, DEFAULT_PORT);
     const artUrl =
       metadata.imageUrl ||
-      (payload.localTrackId && settings.joinBase ? `${normalizeBaseUrl(settings.joinBase, DEFAULT_PORT)}/art/${encodeURIComponent(payload.localTrackId)}` : '');
+      (payload.localTrackId && streamBase ? `${streamBase}/art/${encodeURIComponent(payload.localTrackId)}` : '');
     if (artUrl) {
       if (overlay.art.getAttribute('src') !== artUrl) overlay.art.src = artUrl;
       overlay.art.style.display = '';
@@ -1922,6 +2104,9 @@
     const client = hostEngine.client ?? guestEngine.client;
     const reconnects = client?.reconnects ?? 0;
     const lastCloseCode = client?.lastClose?.code ?? '';
+    const audio = guestEngine.audio;
+    const audioTime = audio ? Math.round((Number(audio.currentTime) || 0) * 1000) : null;
+    const audioDuration = audio && Number.isFinite(Number(audio.duration)) ? Math.round(Number(audio.duration) * 1000) : null;
     const query =
       `node=${encodeURIComponent(localNodeName())}` +
       `&version=${encodeURIComponent(VERSION)}` +
@@ -1931,9 +2116,22 @@
       `&lastClose=${encodeURIComponent(String(lastCloseCode))}` +
       `&rect=${encodeURIComponent(geometry.rect)}` +
       `&parent=${encodeURIComponent(geometry.parent)}` +
-      `&offset=${encodeURIComponent(geometry.offset)}`;
+      `&offset=${encodeURIComponent(geometry.offset)}` +
+      `&acting=${encodeURIComponent(status.actingAs)}` +
+      `&sourceNode=${encodeURIComponent(activeSourceNode ?? '')}` +
+      `&playing=${playerPlaying() ? '1' : '0'}` +
+      `&uri=${encodeURIComponent(playerItem()?.uri ?? '')}` +
+      `&positionMs=${Math.round(playerProgress())}` +
+      `&audio=${audio?.src ? '1' : '0'}` +
+      `&audioPaused=${audio ? (audio.paused ? '1' : '0') : ''}` +
+      `&audioTime=${audioTime === null ? '' : String(audioTime)}` +
+      `&audioDuration=${audioDuration === null ? '' : String(audioDuration)}`;
     try {
-      fetch(`${base}/here?${query}`, { cache: 'no-store' }).catch(() => {});
+      const options = { cache: 'no-store' };
+      if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+        options.signal = AbortSignal.timeout(1500);
+      }
+      fetch(`${base}/here?${query}`, options).catch(() => {});
     } catch {
       /* fetch unavailable */
     }
@@ -1966,7 +2164,13 @@
 
   function wireLifecycle() {
     if (guestEngine.tickTimer) clearInterval(guestEngine.tickTimer);
-    guestEngine.tickTimer = setInterval(guestTick, GUEST_TICK_MS);
+    guestEngine.tickTimer = null;
+    if (hostEngine.timer) clearInterval(hostEngine.timer);
+    hostEngine.timer = null;
+    ensureSourceTimer();
+    ensureGuestTimer();
+    if (presenceInterval) clearInterval(presenceInterval);
+    presenceInterval = setInterval(() => announcePresence('tick'), PRESENCE_TICK_MS);
 
     window.addEventListener('beforeunload', () => {
       try {
@@ -2035,6 +2239,8 @@
     disconnectAll({ silent: true });
     if (presenceTimer) clearTimeout(presenceTimer);
     presenceTimer = null;
+    if (presenceInterval) clearInterval(presenceInterval);
+    presenceInterval = null;
     if (guestEngine.tickTimer) clearInterval(guestEngine.tickTimer);
     guestEngine.tickTimer = null;
     if (hostEngine.timer) clearInterval(hostEngine.timer);
@@ -2043,6 +2249,9 @@
     guestEngine.client?.destroy();
     hostEngine.client = null;
     guestEngine.client = null;
+    activeSourceNode = null;
+    claimPendingUntil = 0;
+    setActingRole();
     topbarButton = null;
     try {
       fallbackButton?.remove?.();

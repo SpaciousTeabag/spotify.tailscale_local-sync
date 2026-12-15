@@ -49,6 +49,15 @@ export function createRequestHandler({
     offset: null,
     reconnects: null,
     lastClose: null,
+    acting: null,
+    sourceNode: null,
+    playing: null,
+    uri: null,
+    positionMs: null,
+    audio: null,
+    audioPaused: null,
+    audioTime: null,
+    audioDuration: null,
     count: 0,
   };
 
@@ -121,6 +130,21 @@ export function createRequestHandler({
       const reconnects = Number(url.searchParams.get('reconnects'));
       extensionSeen.reconnects = Number.isFinite(reconnects) ? reconnects : null;
       extensionSeen.lastClose = url.searchParams.get('lastClose') || null;
+      extensionSeen.acting = url.searchParams.get('acting') || null;
+      extensionSeen.sourceNode = url.searchParams.get('sourceNode') || null;
+      const playing = url.searchParams.get('playing');
+      extensionSeen.playing = playing === '1' ? true : playing === '0' ? false : null;
+      extensionSeen.uri = url.searchParams.get('uri') || null;
+      const positionMs = Number(url.searchParams.get('positionMs'));
+      extensionSeen.positionMs = Number.isFinite(positionMs) ? positionMs : null;
+      const audio = url.searchParams.get('audio');
+      extensionSeen.audio = audio === '1' ? true : audio === '0' ? false : null;
+      const audioPaused = url.searchParams.get('audioPaused');
+      extensionSeen.audioPaused = audioPaused === '1' ? true : audioPaused === '0' ? false : null;
+      const audioTime = Number(url.searchParams.get('audioTime'));
+      extensionSeen.audioTime = Number.isFinite(audioTime) ? audioTime : null;
+      const audioDuration = Number(url.searchParams.get('audioDuration'));
+      extensionSeen.audioDuration = Number.isFinite(audioDuration) ? audioDuration : null;
       logger.info(
         `extension hello: node=${extensionSeen.node ?? '?'} v=${extensionSeen.version ?? '?'} ` +
           `mode=${extensionSeen.mode ?? '?'} ui=${extensionSeen.ui ?? '?'} mounted=${extensionSeen.mounted} ` +
@@ -190,6 +214,15 @@ export function createRequestHandler({
         offsetParent: extensionSeen.offset,
         reconnects: extensionSeen.reconnects,
         lastClose: extensionSeen.lastClose,
+        acting: extensionSeen.acting,
+        sourceNode: extensionSeen.sourceNode,
+        playing: extensionSeen.playing,
+        uri: extensionSeen.uri,
+        positionMs: extensionSeen.positionMs,
+        audio: extensionSeen.audio,
+        audioPaused: extensionSeen.audioPaused,
+        audioTime: extensionSeen.audioTime,
+        audioDuration: extensionSeen.audioDuration,
         helloCount: extensionSeen.count,
       },
       guestUrl: setup?.guestUrl?.() ?? null,

@@ -196,16 +196,62 @@ describe('protocol validation', () => {
     guest.close();
   });
 
-  it('does not let guests broadcast state', async () => {
-    await withClients([{ role: 'guest', nodeName: 'pushy-guest' }], async ([guest]) => {
-      guest.send(syncState());
-      const error = await guest.waitFor('ERROR');
-      assert.equal(error.payload.code, 'NOT_HOST');
+  it('lets a guest take playback instead of rejecting it with NOT_HOST', async () => {
+    await withClients(
+      [
+        { role: 'host', nodeName: 'host-a' },
+        { role: 'guest', nodeName: 'pushy-guest' },
+      ],
+      async ([host, guest]) => {
+        host.send(syncState({ event: 'PLAY', sourceNode: 'host-a' }));
+        await host.waitForMatch('SYNC_STATE', (frame) => frame.payload.sourceNode === 'host-a');
+        const initial = await guest.waitForMatch('SYNC_STATE', (frame) => frame.payload.sourceNode === 'host-a');
+        assert.equal(initial.payload.event, 'PLAY');
 
-      guest.send({ type: 'PING', timestamp: 123 });
-      const pong = await guest.waitFor('PONG');
-      assert.equal(pong.payload.timestamp, 123);
-    });
+        // The guest presses play: the hub accepts it and tells the other node.
+        guest.send(syncState({ event: 'PLAY', sourceNode: 'pushy-guest', positionMs: 1000 }));
+        const takeover = await host.waitForMatch('SYNC_STATE', (frame) => frame.payload.sourceNode === 'pushy-guest');
+        assert.equal(takeover.payload.event, 'PLAY');
+        assert.equal(takeover.payload.positionMs, 1000);
+        await guest.waitForMatch('SYNC_STATE', (frame) => frame.payload.sourceNode === 'pushy-guest');
+
+        guest.send({ type: 'PING', timestamp: 123 });
+        const pong = await guest.waitFor('PONG');
+        assert.equal(pong.payload.timestamp, 123);
+      },
+    );
+  });
+
+  it('keeps PROGRESS and PAUSE source-only while PLAY, SEEK and TRACK_CHANGE take the floor', async () => {
+    await withClients(
+      [
+        { role: 'host', nodeName: 'floor-host' },
+        { role: 'guest', nodeName: 'floor-guest' },
+      ],
+      async ([host, guest]) => {
+        host.send(syncState({ event: 'PLAY', sourceNode: 'floor-host', positionMs: 100 }));
+        await guest.waitForMatch('SYNC_STATE', (frame) => frame.payload.sourceNode === 'floor-host');
+
+        // A listener's PROGRESS and PAUSE are ignored: no source change, no broadcast.
+        guest.send(syncState({ event: 'PROGRESS', sourceNode: 'floor-guest', positionMs: 777 }));
+        guest.send(syncState({ event: 'PAUSE', sourceNode: 'floor-guest', isPlaying: false, positionMs: 778 }));
+
+        host.send(syncState({ event: 'PROGRESS', sourceNode: 'floor-host', positionMs: 900 }));
+        const fromHost = await guest.waitForMatch('SYNC_STATE', (frame) => frame.payload.sourceNode === 'floor-host' && frame.payload.positionMs === 900);
+        assert.equal(fromHost.payload.event, 'PROGRESS');
+
+        // SEEK from the guest takes the floor.
+        guest.send(syncState({ event: 'SEEK', sourceNode: 'floor-guest', positionMs: 5000 }));
+        const seeked = await host.waitForMatch('SYNC_STATE', (frame) => frame.payload.sourceNode === 'floor-guest' && frame.payload.event === 'SEEK');
+        assert.equal(seeked.payload.positionMs, 5000);
+
+        // The old source's PROGRESS cannot take it back; TRACK_CHANGE can.
+        host.send(syncState({ event: 'PROGRESS', sourceNode: 'floor-host', positionMs: 910 }));
+        host.send(syncState({ event: 'TRACK_CHANGE', sourceNode: 'floor-host', spotifyUri: 'spotify:track:back', positionMs: 0 }));
+        const back = await guest.waitForMatch('SYNC_STATE', (frame) => frame.payload.sourceNode === 'floor-host' && frame.payload.event === 'TRACK_CHANGE');
+        assert.equal(back.payload.spotifyUri, 'spotify:track:back');
+      },
+    );
   });
 
   it('validates the sync payload', async () => {
@@ -224,8 +270,30 @@ describe('protocol validation', () => {
         assert.equal(second.payload.code, 'INVALID_PAYLOAD');
 
         host.send(syncState({ positionMs: 5000 }));
-        const ok = await guest.waitFor('SYNC_STATE');
+        const ok = await guest.waitForMatch('SYNC_STATE', (frame) => frame.payload.positionMs === 5000);
         assert.equal(ok.payload.positionMs, 5000);
+      },
+    );
+  });
+
+  it('keeps only https or loopback stream bases', async () => {
+    await withClients(
+      [
+        { role: 'host', nodeName: 'host-stream' },
+        { role: 'guest', nodeName: 'guest-stream' },
+      ],
+      async ([host, guest]) => {
+        host.send(syncState({ event: 'PLAY', streamBase: 'http://evil.example:1234' }));
+        const rejected = await guest.waitForMatch('SYNC_STATE', (frame) => frame.payload.event === 'PLAY' && frame.payload.streamBase === null);
+        assert.equal(rejected.payload.streamBase, null);
+
+        host.send(syncState({ event: 'PROGRESS', positionMs: 1000, streamBase: 'https://b.tailnet.test:8443/some/path' }));
+        const https = await guest.waitForMatch('SYNC_STATE', (frame) => frame.payload.positionMs === 1000);
+        assert.equal(https.payload.streamBase, 'https://b.tailnet.test:8443');
+
+        host.send(syncState({ event: 'PROGRESS', positionMs: 2000, streamBase: 'http://127.0.0.1:47821' }));
+        const loopback = await guest.waitForMatch('SYNC_STATE', (frame) => frame.payload.positionMs === 2000);
+        assert.equal(loopback.payload.streamBase, 'http://127.0.0.1:47821');
       },
     );
   });
@@ -240,17 +308,24 @@ describe('protocol validation', () => {
 });
 
 describe('health integration', () => {
-  it('reflects the live session', async () => {
+  it('reflects the live session and the current source', async () => {
     await withClients(
       [
         { role: 'host', nodeName: 'health-host' },
         { role: 'guest', nodeName: 'health-guest' },
       ],
-      async () => {
+      async ([host, guest]) => {
         const health = await (await fetch(`${daemon.baseUrl}/health`)).json();
         assert.equal(health.session.hostConnected, true);
         assert.equal(health.session.hostNode, 'health-host');
+        assert.equal(health.session.sourceNode, 'health-host');
         assert.equal(health.session.guests, 1);
+
+        guest.send(syncState({ event: 'PLAY', sourceNode: 'health-guest' }));
+        await host.waitForMatch('SYNC_STATE', (frame) => frame.payload.sourceNode === 'health-guest');
+        const after = await (await fetch(`${daemon.baseUrl}/health`)).json();
+        assert.equal(after.session.hostNode, 'health-host', 'the host connection still owns the room');
+        assert.equal(after.session.sourceNode, 'health-guest', 'the floor follows the active player');
       },
     );
   });
