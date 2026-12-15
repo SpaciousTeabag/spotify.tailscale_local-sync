@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { WebSocketServer } from 'ws';
 import {
   CLOSE,
+  FLOOR_EVENTS,
   LIMITS,
   MSG,
   PROTOCOL_VERSION,
@@ -28,7 +29,7 @@ export class SyncHub {
    *          version: string, libraryCount?: number, wsPath?: string,
    *          heartbeatMs?: number, helloTimeoutMs?: number, staleStateMs?: number}} options
    */
-  constructor({ server, logger, nodeName, version, libraryCount = 0, libraryCountProvider = null, wsPath = '/ws', heartbeatMs = 15000, helloTimeoutMs = 5000, staleStateMs = 10 * 60 * 1000 }) {
+  constructor({ server, logger, nodeName, version, libraryCount = 0, libraryCountProvider = null, wsPath = '/ws', heartbeatMs = 15000, helloTimeoutMs = 5000, staleStateMs = 10 * 60 * 1000, floorEvents = FLOOR_EVENTS }) {
     this.server = server;
     this.logger = logger;
     this.nodeName = nodeName;
@@ -40,11 +41,15 @@ export class SyncHub {
     this.heartbeatMs = heartbeatMs;
     this.helloTimeoutMs = helloTimeoutMs;
     this.staleStateMs = staleStateMs;
+    // Events that may take the playback floor from the current source.
+    this.floorEvents = new Set(floorEvents);
 
     this.serverId = randomUUID();
     this.clients = new Set();
     /** @type {null | {ws: import('ws').WebSocket, nodeName: string}} */
     this.host = null;
+    /** @type {null | {ws: import('ws').WebSocket, nodeName: string}} current playback source */
+    this.source = null;
     /** @type {Set<{ws: import('ws').WebSocket, nodeName: string}>} */
     this.guests = new Set();
     /** @type {{payload: object, receivedAt: number} | null} */
@@ -75,6 +80,7 @@ export class SyncHub {
     return {
       hostConnected: Boolean(this.host),
       hostNode: this.host?.nodeName ?? null,
+      sourceNode: this.source?.nodeName ?? null,
       guests: this.guests.size,
       clients: this.clients.size,
       lastStateAt: this.lastState?.receivedAt ?? null,
@@ -97,6 +103,7 @@ export class SyncHub {
     this.clients.clear();
     this.guests.clear();
     this.host = null;
+    this.source = null;
     this.lastState = null;
     try {
       this.wss?.close();
@@ -162,12 +169,17 @@ export class SyncHub {
 
     if (this.host === client) {
       this.host = null;
+      this.source = null;
       this.lastState = null;
       this.logger.info(`host ${client.nodeName ?? client.id} disconnected`);
       this.#broadcastToGuests({ type: MSG.SESSION_END, timestamp: Date.now(), payload: { reason: 'host-disconnected' } });
       return;
     }
     if (this.guests.delete(client)) {
+      if (this.source === client) {
+        this.source = null;
+        this.lastState = null;
+      }
       this.logger.info(`guest ${client.nodeName ?? client.id} left (${this.guests.size} remaining)`);
       if (this.host) {
         this.#send(this.host, envelope(MSG.GUEST_LEFT, { guests: this.guests.size, nodeName: client.nodeName }));
@@ -252,6 +264,7 @@ export class SyncHub {
           return;
         }
         this.lastState = null;
+        this.source = this.host;
         this.logger.info('host ended the session');
         this.#broadcastToGuests({ type: MSG.SESSION_END, timestamp: Date.now(), payload: { reason: 'host-ended' } });
         return;
@@ -277,6 +290,7 @@ export class SyncHub {
         if (sameNode) {
           this.logger.info(`host ${validated.nodeName} reconnected; replacing stale session`);
           this.#sendError(this.host, 'HOST_REPLACED', 'A newer host connection took over');
+          if (this.source === this.host) this.source = null;
           this.#close(this.host, CLOSE.HOST_REPLACED, 'replaced by a newer host connection');
         } else {
           this.#sendError(client, 'HOST_TAKEN', `${this.host.nodeName} is already hosting this session`);
@@ -285,6 +299,7 @@ export class SyncHub {
         }
       }
       this.host = client;
+      if (!this.source) this.source = client;
       this.logger.info(`host connected: ${validated.nodeName}`);
     } else {
       this.guests.add(client);
@@ -315,21 +330,27 @@ export class SyncHub {
       return;
     }
 
-    // Guest: replay the cached state (if fresh) and ask the host for the truth.
+    // Guest: replay the cached state (if fresh) and ask the current source for the truth.
+    const source = this.source ?? this.host;
     if (this.lastState && Date.now() - this.lastState.receivedAt < this.staleStateMs) {
-      this.#send(client, buildSyncState(this.lastState.payload, { sourceNode: this.host?.nodeName ?? this.nodeName, now: this.lastState.receivedAt }));
+      this.#send(client, buildSyncState(this.lastState.payload, { sourceNode: this.lastState.payload.sourceNode ?? source?.nodeName ?? this.nodeName, now: this.lastState.receivedAt }));
     }
     if (this.host) {
       this.#send(this.host, envelope(MSG.GUEST_JOINED, { guests: this.guests.size, nodeName: client.nodeName }));
-      this.#send(this.host, envelope(MSG.REQUEST_STATE, { requestedBy: client.nodeName }));
+    }
+    if (source) {
+      if (source !== this.host) {
+        this.#send(source, envelope(MSG.GUEST_JOINED, { guests: this.guests.size, nodeName: client.nodeName }));
+      }
+      this.#send(source, envelope(MSG.REQUEST_STATE, { requestedBy: client.nodeName }));
     } else {
       this.#send(client, envelope(MSG.HOST_STATE, { connected: false, nodeName: null }));
     }
   }
 
   #handleSyncState(client, message) {
-    if (client !== this.host) {
-      this.#sendError(client, 'NOT_HOST', 'Only the host may broadcast SYNC_STATE');
+    if (!client.role) {
+      this.#sendError(client, 'HELLO_REQUIRED', 'Send HELLO before SYNC_STATE');
       return;
     }
     const validated = validateSyncPayload(message.payload);
@@ -337,10 +358,22 @@ export class SyncHub {
       this.#sendError(client, 'INVALID_PAYLOAD', validated.error);
       return;
     }
+    const event = validated.payload.event;
+    if (client !== this.source) {
+      if (!this.floorEvents.has(event)) {
+        // PROGRESS and PAUSE from a listener never move the floor.
+        this.logger.debug(`ignored ${event} from non-source ${client.nodeName ?? client.id}`);
+        return;
+      }
+      this.logger.info(`${client.nodeName ?? client.id} took the floor (${event})`);
+      this.source = client;
+    }
     const now = Date.now();
-    const frame = buildSyncState(validated.payload, { sourceNode: client.nodeName, now });
+    const sourceNode = client.nodeName || validated.payload.sourceNode || null;
+    const frame = buildSyncState({ ...validated.payload, sourceNode }, { sourceNode: sourceNode ?? this.nodeName, now });
     this.lastState = { payload: frame.payload, receivedAt: now };
-    this.#broadcastToGuests(frame);
+    // Everyone, including the source: the echo confirms the floor claim.
+    this.#broadcast(frame);
   }
 
   #handleRequestState(client) {
@@ -349,10 +382,11 @@ export class SyncHub {
       return;
     }
     if (this.lastState) {
-      this.#send(client, buildSyncState(this.lastState.payload, { sourceNode: this.host?.nodeName ?? this.nodeName, now: this.lastState.receivedAt }));
+      this.#send(client, buildSyncState(this.lastState.payload, { sourceNode: this.lastState.payload.sourceNode ?? this.source?.nodeName ?? this.host?.nodeName ?? this.nodeName, now: this.lastState.receivedAt }));
     }
-    if (this.host) {
-      this.#send(this.host, envelope(MSG.REQUEST_STATE, { requestedBy: client.nodeName }));
+    const source = this.source ?? this.host;
+    if (source && source !== client) {
+      this.#send(source, envelope(MSG.REQUEST_STATE, { requestedBy: client.nodeName }));
     }
   }
 
@@ -369,6 +403,20 @@ export class SyncHub {
         } catch (error) {
           this.logger.debug(`send to guest failed: ${error.message}`);
         }
+      }
+    }
+  }
+
+  /** Send a frame to every connected client except the sender. */
+  #broadcast(frame, except = null) {
+    const data = JSON.stringify(frame);
+    for (const client of this.clients) {
+      if (client === except) continue;
+      if (client.ws.readyState !== client.ws.OPEN) continue;
+      try {
+        client.ws.send(data);
+      } catch (error) {
+        this.logger.debug(`broadcast failed: ${error.message}`);
       }
     }
   }

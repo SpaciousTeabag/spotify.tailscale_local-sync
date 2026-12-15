@@ -2,7 +2,8 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { rm } from 'node:fs/promises';
-import { makeDefaultLibrary, startTestDaemon } from './helpers/harness.js';
+import { makeDefaultLibrary, makeTempMusicDir, startTestDaemon } from './helpers/harness.js';
+import { makeMp3 } from './helpers/fixtures.js';
 import { loadExtension, readExtensionSource, waitUntil } from './helpers/extension-loader.js';
 import { TestClient } from './helpers/ws-client.js';
 
@@ -268,6 +269,23 @@ describe('mixed content guard', () => {
       assert.equal(extension.internals.insecureWebSocketHint('ws://127.0.0.1:8080/ws'), '');
       assert.equal(extension.internals.insecureWebSocketHint('wss://desktop:8443/ws'), '');
       assert.match(extension.internals.insecureWebSocketHint('ws://desktop:8080/ws'), /https/);
+    } finally {
+      extension.internals.dispose();
+    }
+  });
+
+  it('refuses a non-loopback http:// host link before probing it', async () => {
+    const extension = await loadExtension({ settings: { mode: 'off' } });
+    try {
+      const remote = await extension.internals.checkHost('http://192.168.1.50:47821');
+      assert.equal(remote.reachable, false);
+      assert.match(remote.error, /must start with https:\/\//);
+
+      // Loopback http:// is the local daemon path and is probed (and fails on port 1,
+      // not with the mixed-content refusal).
+      const local = await extension.internals.checkHost('http://127.0.0.1:1');
+      assert.equal(local.reachable, false);
+      assert.doesNotMatch(local.error, /must start with https:\/\//);
     } finally {
       extension.internals.dispose();
     }
@@ -669,6 +687,225 @@ describe('guest mode against a live daemon', () => {
     } finally {
       extension.internals.dispose();
       host.close();
+    }
+  });
+});
+
+describe('bidirectional takeover', () => {
+  let daemonA;
+  let daemonB;
+  let dirB;
+  let tracksA;
+  let trackA;
+  let trackB;
+  let streamBaseA;
+  let streamBaseB;
+
+  before(async () => {
+    dirB = await makeTempMusicDir({
+      'Guest Artist/Guest Album/01 - Guest Only.mp3': makeMp3({
+        title: 'Guest Only',
+        artist: 'Guest Artist',
+        album: 'Guest Album',
+        frames: 60,
+      }),
+    });
+    daemonA = await startTestDaemon({
+      musicDirs: [musicDir],
+      extraConfig: { publicHost: 'a.tailnet.test', servePort: 8443 },
+    });
+    daemonB = await startTestDaemon({
+      musicDirs: [dirB],
+      extraConfig: { publicHost: 'b.tailnet.test', servePort: 8443 },
+    });
+    tracksA = daemonA.library.publicTracks();
+    trackA = tracksA.find((candidate) => candidate.title === 'First Song');
+    trackB = daemonB.library.publicTracks().find((candidate) => candidate.title === 'Guest Only');
+    streamBaseA = 'https://a.tailnet.test:8443';
+    streamBaseB = 'https://b.tailnet.test:8443';
+  });
+
+  after(async () => {
+    await daemonA?.dispose();
+    await daemonB?.dispose();
+    await rm(dirB, { recursive: true, force: true });
+  });
+
+  function catalogItem(uri, title) {
+    return { uri, metadata: { title, artist_name: 'Catalog Artist', album_title: 'Catalog Album', duration: 200000 } };
+  }
+
+  it('hands playback both ways with a local file that exists on only the new source disk', async () => {
+    const hostExt = await loadExtension({
+      settings: { mode: 'host', hostBase: daemonA.baseUrl, nodeName: 'node-a' },
+      daemonBase: daemonA.baseUrl,
+      player: { data: { item: hostItemFor(trackA) }, playing: true, progress: 42000, volume: 0.7 },
+    });
+    const guestExt = await loadExtension({
+      settings: { mode: 'off', hostBase: daemonB.baseUrl, joinBase: daemonA.baseUrl, nodeName: 'node-b' },
+      daemonBase: daemonB.baseUrl,
+      player: { data: { item: hostItemFor(trackB) }, playing: false, progress: 5000, volume: 0.7 },
+    });
+    try {
+      await waitUntil(() => hostExt.internals.status.phase === 'hosting' && hostExt.internals.status.actingAs === 'source', {
+        label: 'host source',
+      });
+      await guestExt.internals.joinSession(daemonA.baseUrl);
+      await waitUntil(() => guestExt.internals.status.phase === 'connected' && guestExt.internals.status.actingAs === 'listener', {
+        label: 'guest listener',
+      });
+      await waitUntil(() => guestExt.audioElements()[0]?.src, { label: 'guest loads host stream' });
+      assert.equal(guestExt.audioElements()[0].src, `${streamBaseA}/stream/${trackA.id}`);
+
+      // The listener presses play on its own local file: it takes the floor.
+      guestExt.spicetify.state.playing = true;
+      guestExt.spicetify.player.emit('onplaypause');
+
+      await waitUntil(() => hostExt.audioElements()[0]?.src === `${streamBaseB}/stream/${trackB.id}`, {
+        label: 'old source now listens to the guest file',
+      });
+      assert.equal(guestExt.internals.status.actingAs, 'source');
+      assert.equal(hostExt.internals.status.actingAs, 'listener');
+      assert.equal(hostExt.spicetify.state.playing, false, 'the old source Spotify is paused');
+      assert.ok(hostExt.spicetify.calls.pause > 0, 'Spicetify.Player.pause was called');
+      assert.equal(guestExt.audioElements()[0].src, '', 'the new source stops its listener stream');
+      const guestAudio = guestExt.audioElements()[0];
+      assert.ok(guestAudio);
+
+      const hostOverlay = hostExt.dom.document.getElementById('tls-overlay');
+      await waitUntil(() => hostOverlay?.querySelector('.tls-ov-title')?.textContent === 'Guest Only', {
+        label: 'host overlay shows guest track',
+      });
+
+      // Now the original host presses play on its own file: the floor flips back.
+      hostExt.spicetify.state.data = { item: hostItemFor(trackA) };
+      hostExt.spicetify.state.progress = 7000;
+      hostExt.spicetify.state.playing = true;
+      hostExt.spicetify.player.emit('onplaypause');
+
+      await waitUntil(() => guestExt.audioElements()[0]?.src === `${streamBaseA}/stream/${trackA.id}`, {
+        label: 'guest now listens to the host file',
+      });
+      assert.equal(hostExt.internals.status.actingAs, 'source');
+      assert.equal(guestExt.internals.status.actingAs, 'listener');
+      assert.equal(guestExt.spicetify.state.playing, false, 'the guest Spotify is paused');
+      assert.ok(guestExt.spicetify.calls.pause > 0, 'Spicetify.Player.pause was called on the guest');
+    } finally {
+      hostExt.internals.dispose();
+      guestExt.internals.dispose();
+    }
+  });
+
+  it('does not flip the floor when both fake players emit PROGRESS ticks', async () => {
+    const hostExt = await loadExtension({
+      settings: { mode: 'host', hostBase: daemonA.baseUrl, nodeName: 'tick-a' },
+      daemonBase: daemonA.baseUrl,
+      player: { data: { item: hostItemFor(trackA) }, playing: true, progress: 1000, volume: 0.7 },
+    });
+    const guestExt = await loadExtension({
+      settings: { mode: 'off', hostBase: daemonB.baseUrl, joinBase: daemonA.baseUrl, nodeName: 'tick-b' },
+      daemonBase: daemonB.baseUrl,
+      player: { data: { item: hostItemFor(trackB) }, playing: false, progress: 2000, volume: 0.7 },
+    });
+    const tickBoth = async () => {
+      for (let i = 0; i < 9; i += 1) {
+        hostExt.spicetify.state.progress += 150;
+        hostExt.spicetify.player.emit('onprogress');
+        guestExt.spicetify.state.progress += 150;
+        guestExt.spicetify.player.emit('onprogress');
+        await new Promise((resolve) => setTimeout(resolve, 120));
+      }
+    };
+    try {
+      await waitUntil(() => hostExt.internals.status.actingAs === 'source', { label: 'host source' });
+      await guestExt.internals.joinSession(daemonA.baseUrl);
+      await waitUntil(() => guestExt.internals.status.actingAs === 'listener', { label: 'guest listener' });
+      const hostAudioBefore = guestExt.audioElements()[0]?.src;
+      await tickBoth();
+      assert.equal(hostExt.internals.status.actingAs, 'source', 'PROGRESS must not steal the floor');
+      assert.equal(guestExt.internals.status.actingAs, 'listener');
+      assert.equal(guestExt.audioElements()[0]?.src, hostAudioBefore);
+
+      // Only a transport event takes the floor.
+      guestExt.spicetify.state.playing = true;
+      guestExt.spicetify.player.emit('onplaypause');
+      await waitUntil(() => guestExt.internals.status.actingAs === 'source' && hostExt.internals.status.actingAs === 'listener', {
+        label: 'guest takes floor',
+      });
+      await tickBoth();
+      assert.equal(guestExt.internals.status.actingAs, 'source', 'PROGRESS must not flip the floor back');
+      assert.equal(hostExt.internals.status.actingAs, 'listener');
+    } finally {
+      hostExt.internals.dispose();
+      guestExt.internals.dispose();
+    }
+  });
+
+  it('keeps pause, playUri and seek working after catalog playback flips roles', async () => {
+    const catalogA = 'spotify:track:4uLU6hMCjMI75M1A2tKUQC';
+    const catalogB = 'spotify:track:0BxE4FqsDD1Ot4YuBXwAPp';
+    const hostExt = await loadExtension({
+      settings: { mode: 'host', hostBase: daemonA.baseUrl, nodeName: 'cat-a' },
+      daemonBase: daemonA.baseUrl,
+      player: { data: { item: catalogItem(catalogA, 'Catalog A') }, playing: true, progress: 30000, volume: 0.7 },
+    });
+    const guestExt = await loadExtension({
+      settings: { mode: 'off', hostBase: daemonB.baseUrl, joinBase: daemonA.baseUrl, nodeName: 'cat-b' },
+      daemonBase: daemonB.baseUrl,
+      player: { data: { item: catalogItem(catalogB, 'Catalog B') }, playing: false, progress: 0, volume: 0.7 },
+    });
+    try {
+      await waitUntil(() => hostExt.internals.status.phase === 'hosting' && hostExt.internals.status.actingAs === 'source', {
+        label: 'host catalog source',
+      });
+      await guestExt.internals.joinSession(daemonA.baseUrl);
+      await waitUntil(() => guestExt.spicetify.calls.playUri.includes(catalogA), { label: 'guest playUri for host catalog' });
+      assert.ok(guestExt.spicetify.calls.seek.length > 0, 'guest seeks to the host position');
+      assert.equal(guestExt.spicetify.state.playing, true);
+
+      // The programmatic play echo (real Spotify fires onplaypause) must not steal the floor.
+      guestExt.spicetify.player.emit('onplaypause');
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      assert.equal(guestExt.internals.status.actingAs, 'listener');
+
+      // Wait past the guard, then the listener picks track B and presses play.
+      await new Promise((resolve) => setTimeout(resolve, 750));
+      guestExt.spicetify.state.data = { item: catalogItem(catalogB, 'Catalog B') };
+      guestExt.spicetify.state.progress = 10000;
+      guestExt.spicetify.state.playing = true;
+      guestExt.spicetify.player.emit('onplaypause');
+
+      await waitUntil(() => hostExt.spicetify.calls.playUri.includes(catalogB), { label: 'old source playUri for guest catalog' });
+      await waitUntil(() => hostExt.internals.status.actingAs === 'listener', { label: 'host becomes listener' });
+      assert.ok(hostExt.spicetify.calls.seek.length > 0, 'host seeks after the flip');
+      assert.equal(guestExt.internals.status.actingAs, 'source');
+
+      // The new source pauses; the old source follows with Spicetify.Player.pause.
+      const pausesBefore = hostExt.spicetify.calls.pause;
+      guestExt.spicetify.state.playing = false;
+      guestExt.spicetify.player.emit('onplaypause');
+      await waitUntil(() => hostExt.spicetify.state.playing === false && hostExt.spicetify.calls.pause > pausesBefore, {
+        label: 'host paused by remote pause',
+      });
+
+      // Wait past the host's programmatic guard, then the host takes the floor back.
+      await new Promise((resolve) => setTimeout(resolve, 950));
+      const guestPlayUris = guestExt.spicetify.calls.playUri.length;
+      const guestSeeks = guestExt.spicetify.calls.seek.length;
+      hostExt.spicetify.state.data = { item: catalogItem(catalogA, 'Catalog A') };
+      hostExt.spicetify.state.progress = 20000;
+      hostExt.spicetify.state.playing = true;
+      hostExt.spicetify.player.emit('onplaypause');
+
+      await waitUntil(() => guestExt.spicetify.calls.playUri.length > guestPlayUris, { label: 'guest playUri after flip back' });
+      assert.equal(guestExt.spicetify.calls.playUri.at(-1), catalogA);
+      await waitUntil(() => guestExt.spicetify.calls.seek.length > guestSeeks, { label: 'guest seeks after flip back' });
+      assert.equal(hostExt.internals.status.actingAs, 'source');
+      assert.equal(guestExt.internals.status.actingAs, 'listener');
+      assert.equal(guestExt.spicetify.state.playing, true);
+    } finally {
+      hostExt.internals.dispose();
+      guestExt.internals.dispose();
     }
   });
 });

@@ -31,6 +31,9 @@ export const TRACK_TYPE = Object.freeze({ LOCAL: 'local', CATALOG: 'catalog' });
 
 export const EVENTS = Object.freeze(['PLAY', 'PAUSE', 'SEEK', 'TRACK_CHANGE', 'PROGRESS', 'STOP']);
 
+/** Transport events that may take the playback floor from another client. */
+export const FLOOR_EVENTS = Object.freeze(['PLAY', 'SEEK', 'TRACK_CHANGE']);
+
 /** WebSocket close codes in the private range (4000-4999). */
 export const CLOSE = Object.freeze({
   PROTOCOL_ERROR: 4000,
@@ -123,6 +126,7 @@ export function validateSyncPayload(payload) {
   const event = EVENTS.includes(payload.event) ? payload.event : 'PROGRESS';
   const metadata = normalizeMetadata(payload.metadata);
   const localTrackId = payload.localTrackId == null ? null : clampText(payload.localTrackId, 64) || null;
+  const streamBase = normalizeStreamBase(payload.streamBase);
   const durationMs = toFiniteNumber(metadata.durationMs);
 
   return {
@@ -134,6 +138,7 @@ export function validateSyncPayload(payload) {
       trackType,
       spotifyUri,
       localTrackId,
+      streamBase,
       contextUri: payload.contextUri ? clampText(payload.contextUri, LIMITS.maxTextLength) : null,
       event,
       metadata: {
@@ -145,6 +150,26 @@ export function validateSyncPayload(payload) {
       },
     },
   };
+}
+
+/**
+ * The source advertises where its bytes live. Chromium only allows https://
+ * (or loopback http://) from Spotify's https page, so anything else is dropped.
+ * @param {unknown} value
+ * @returns {string|null}
+ */
+function normalizeStreamBase(value) {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  try {
+    const url = new URL(value.trim());
+    if (url.protocol === 'https:') return `https://${url.host}`;
+    if (url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]', '::1'].includes(url.hostname)) {
+      return `http://${url.host}`;
+    }
+  } catch {
+    /* fall through */
+  }
+  return null;
 }
 
 function normalizeMetadata(metadata) {

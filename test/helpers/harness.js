@@ -60,6 +60,7 @@ export async function startTestDaemon({
   port = 0,
   extraConfig = {},
   setupOptions = {},
+  hubOptions = {},
   configPath = null,
   quitDaemon = null,
 }) {
@@ -71,7 +72,7 @@ export async function startTestDaemon({
     baseDir: tmpBase,
     checkPaths: true,
   });
-  const daemon = await startDaemon({ config, logger: nullLogger, setupOptions, configPath, quitDaemon });
+  const daemon = await startDaemon({ config, logger: nullLogger, hubOptions, setupOptions, configPath, quitDaemon });
   const baseUrl = `http://127.0.0.1:${daemon.port}`;
 
   return {

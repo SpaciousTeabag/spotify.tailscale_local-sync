@@ -59,7 +59,9 @@ export class TestClient {
   }
 
   #deliver(message) {
-    const index = this.#waiters.findIndex((waiter) => waiter.type === message.type);
+    const index = this.#waiters.findIndex(
+      (waiter) => waiter.type === message.type && (!waiter.predicate || waiter.predicate(message)),
+    );
     if (index >= 0) {
       const [waiter] = this.#waiters.splice(index, 1);
       clearTimeout(waiter.timer);
@@ -88,6 +90,30 @@ export class TestClient {
     }
     return new Promise((resolve, reject) => {
       const waiter = { type, resolve, reject, timer: null };
+      waiter.timer = setTimeout(() => {
+        const index = this.#waiters.indexOf(waiter);
+        if (index >= 0) this.#waiters.splice(index, 1);
+        reject(new Error(`timed out waiting for ${type}`));
+      }, timeoutMs);
+      this.#waiters.push(waiter);
+    });
+  }
+
+  /**
+   * Wait for the next message of `type` that also satisfies `predicate`.
+   * Unlike waitFor, non-matching messages stay buffered for later waits.
+   * @param {string} type
+   * @param {(message: object) => boolean} predicate
+   * @param {number} [timeoutMs]
+   */
+  waitForMatch(type, predicate, timeoutMs = 5000) {
+    const bufferedIndex = this.#messages.findIndex((message) => message.type === type && predicate(message));
+    if (bufferedIndex >= 0) {
+      const [message] = this.#messages.splice(bufferedIndex, 1);
+      return Promise.resolve(message);
+    }
+    return new Promise((resolve, reject) => {
+      const waiter = { type, predicate, resolve, reject, timer: null };
       waiter.timer = setTimeout(() => {
         const index = this.#waiters.indexOf(waiter);
         if (index >= 0) this.#waiters.splice(index, 1);

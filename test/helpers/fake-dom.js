@@ -388,6 +388,10 @@ export function createSpicetifyMock(dom) {
     },
     async playUri(uri) {
       calls.playUri.push(uri);
+      // Mirror Spotify: playUri makes the item the now-playing track, so a
+      // listener does not keep seeing a stale URI on every SYNC_STATE.
+      if (state.data?.item) state.data = { ...state.data, item: { ...state.data.item, uri } };
+      else state.data = { item: { uri, metadata: {} } };
       state.playing = true;
       return undefined;
     },
