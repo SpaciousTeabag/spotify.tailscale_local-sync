@@ -32,7 +32,7 @@
   powershell -NoProfile -ExecutionPolicy Bypass -File .\bootstrap-portable.ps1
 
 .EXAMPLE
-  powershell -NoProfile -ExecutionPolicy Bypass -File .\bootstrap-portable.ps1 -Branch feat/peer-bootstrap -Launch
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\bootstrap-portable.ps1 -Launch
 #>
 [CmdletBinding()]
 param(
