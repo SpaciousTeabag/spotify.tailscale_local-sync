@@ -146,6 +146,15 @@ describe('GET / (control panel)', () => {
     assert.match(html, /Add path/);
     assert.match(html, /browser-list/);
     assert.match(html, /Save folders/);
+    assert.match(html, /id="library-spotify-note"/);
+    assert.match(html, /Settings → Local Files → Add a source/);
+    assert.match(html, /bidirectional playback/i);
+    assert.match(html, /id="step-guest"><div class="num">5<\/div>/);
+    assert.doesNotMatch(html, /id="step-firewall"/);
+    assert.doesNotMatch(html, /Windows firewall/);
+    assert.doesNotMatch(html, /firewall-note/);
+    assert.doesNotMatch(html, /firewall-cmd/);
+    assert.doesNotMatch(html, /btn-copy-firewall/);
 
     // The panel is one inline script; a typo there would silently break every
     // button, so compile it here.
@@ -248,7 +257,7 @@ describe('setup API', () => {
 });
 
 describe('fresh peer setup', () => {
-  it('turns step 4 and step 6 green on a fresh peer without saving publicHost', async () => {
+  it('turns the Serve step and guest link green on a fresh peer without saving publicHost', async () => {
     const peerAppData = await mkdtemp(path.join(TMP_ROOT, 'http-peer-appdata-'));
     await mkdir(path.join(peerAppData, 'spicetify', 'Extensions'), { recursive: true });
     await mkdir(path.join(peerAppData, 'Spotify', 'Apps', 'xpui', 'extensions'), { recursive: true });
@@ -622,10 +631,11 @@ describe('stopping the daemon', () => {
     assert.match(html, /Daemon not reachable/);
     assert.match(html, /Reload page/);
     assert.match(html, /Change exposure/);
-    assert.match(html, /firewall-note/);
+    assert.doesNotMatch(html, /firewall-note/);
     assert.match(html, /Tailscale Serve is not answering/);
     assert.match(html, /Re-run Tailscale Serve/);
-    assert.match(html, /Also fix firewall/);
+    assert.doesNotMatch(html, /Also fix firewall/);
+    assert.doesNotMatch(html, /btn-repair-full/);
     assert.match(html, /This PC is:/);
     assert.match(html, /role-listener/);
     assert.match(html, /stopped working/);
