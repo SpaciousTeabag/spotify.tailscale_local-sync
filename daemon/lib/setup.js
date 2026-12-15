@@ -289,6 +289,8 @@ export function createSetupService({
   }
 
   async function probeServe(force = false) {
+    // A fresh profile has no stored publicHost to build the probe URL from.
+    if (!effectivePublicHost()) await detectTailscale();
     const url = guestUrl();
     if (!url) return { reachable: false, url: null, error: 'No guest host configured yet.' };
     const now = Date.now();

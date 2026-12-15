@@ -108,8 +108,7 @@ export function renderPanel({ version, nodeName, daemonPort }) {
     reinstalls and <code>tailscale serve reset</code> can drop the mapping.</p>
     <div class="row">
       <button class="act primary" id="btn-repair-serve">Re-run Tailscale Serve</button>
-      <button class="act small" id="btn-repair-full">Also fix firewall…</button>
-      <span class="muted" style="font-size:12px">One UAC prompt each. The first only re-registers Serve.</span>
+      <span class="muted" style="font-size:12px">Opens one UAC prompt to re-register Serve.</span>
     </div>
   </div>
 
@@ -135,7 +134,7 @@ export function renderPanel({ version, nodeName, daemonPort }) {
       <p class="muted" style="margin-top:0">One action: install the extension, configure HTTPS, apply Spicetify, and hand you the invite.</p>
       <div class="row">
         <button class="act primary" id="btn-golive">Go live</button>
-        <button class="act" id="btn-admin-fix" title="Opens a single Windows elevation prompt">Fix with admin</button>
+        <button class="act" id="btn-admin-fix" title="Opens a single Windows elevation prompt to repair Serve">Fix with admin</button>
         <button class="act small" id="btn-recheck">Re-check</button>
       </div>
       <div id="golive-log" style="margin-top:10px;font-size:12.5px;display:grid;gap:4px"></div>
@@ -145,6 +144,7 @@ export function renderPanel({ version, nodeName, daemonPort }) {
       <div class="step" id="step-library"><div class="num">1</div><div class="body">
         <h3>Local music folders</h3>
         <p id="library-note">—</p>
+        <p class="muted" id="library-spotify-note" style="margin:4px 0 8px">For bidirectional playback, the same folders must also be added locally in Spotify under <strong>Settings → Local Files → Add a source</strong>, in addition to adding them here.</p>
         <div class="row" id="dirs-list"></div>
         <div class="row">
           <button class="act" id="btn-add-folder">Browse…</button>
@@ -209,17 +209,7 @@ export function renderPanel({ version, nodeName, daemonPort }) {
     </div>
 
     <div class="card">
-      <div class="step" id="step-firewall"><div class="num">5</div><div class="body">
-        <h3>Windows firewall</h3>
-        <p id="firewall-note">Inbound TCP ${daemonPort} must be allowed on the Private profile. This cannot be verified from here.</p>
-        <pre id="firewall-block"><code id="firewall-cmd"></code></pre>
-        <div class="row" id="firewall-actions"><button class="act small" id="btn-copy-firewall">Copy command</button>
-        <span class="muted" style="font-size:12px">Elevated PowerShell, once.</span></div>
-      </div></div>
-    </div>
-
-    <div class="card">
-      <div class="step" id="step-guest"><div class="num">6</div><div class="body">
+      <div class="step" id="step-guest"><div class="num">5</div><div class="body">
         <h3>Guest link</h3>
         <p>Tell your guest to open Spotify → <strong>Local Sync</strong> → paste this → <strong>Join</strong>.</p>
         <div class="guest"><span class="url" id="guest-url">not configured yet</span>
@@ -321,9 +311,9 @@ export function renderPanel({ version, nodeName, daemonPort }) {
       <strong>elevated</strong> PowerShell. The panel's Configure button can also fail the same way — that's expected
       when the daemon runs as a normal user.</p></details>
     <details><summary>The guest cannot reach the guest link at all</summary>
-      <p>Allow inbound TCP ${daemonPort} on the Private profile (step 5), then from the guest run
-      <code>curl.exe &lt;guest link&gt;/health</code>. If that fails, check Tailscale is connected on both machines
-      (<code>tailscale status</code>) and that the link uses the MagicDNS name, not the Windows computer name.</p></details>
+      <p>From the other PC run <code>curl.exe &lt;guest link&gt;/health</code>. If that fails, check Tailscale is connected
+      on both machines (<code>tailscale status</code>), that <code>tailscale serve status</code> shows the HTTPS mapping,
+      and that the link uses the MagicDNS name, not the Windows computer name.</p></details>
     <details><summary>I don't see the Local Sync button in Spotify</summary>
       <p>Press <strong>Ctrl+Shift+L</strong> — the panel always opens by shortcut. If nothing happens, the extension
       isn't loaded: install it (step 2), run <code>spicetify apply</code> with Spotify closed (step 3), then restart
@@ -345,10 +335,7 @@ export function renderPanel({ version, nodeName, daemonPort }) {
     <details><summary>What does “Re-run Tailscale Serve” do?</summary>
       <p>It opens one elevated PowerShell that runs
       <code>tailscale serve --bg --https=&lt;servePort&gt; http://127.0.0.1:&lt;daemonPort&gt;</code>
-      and prints <code>tailscale serve status</code> before and after. Nothing else — no firewall
-      change, no Spicetify, no file writes. Use <em>Also fix firewall…</em> only if you have switched
-      this PC to direct exposure; with the default loopback bind the firewall rule is not needed,
-      which is why step 5 marks itself done.</p></details>
+      and prints <code>tailscale serve status</code> before and after. Nothing else: no Spicetify, no file writes.</p></details>
     <details><summary>How does the panel know if this PC is hosting or listening?</summary>
       <p>The extension reports its mode to the daemon every ~30 seconds (a small
       <code>/here</code> beacon plus on every state change). The panel shows the last report
@@ -504,7 +491,7 @@ export function renderPanel({ version, nodeName, daemonPort }) {
     text('serve-note', s.setup.serveReachable
       ? 'Reachable at ' + s.setup.guestUrl
       : (s.setup.publicHost
-        ? 'Not reachable yet: ' + (s.setup.serveError || 'check Tailscale Serve and firewall.')
+        ? 'Not reachable yet: ' + (s.setup.serveError || 'check Tailscale Serve and that the daemon is running.')
         : 'Set your MagicDNS name (or click Configure Serve to detect it).'));
     var hostInput = document.getElementById('public-host');
     if (document.activeElement !== hostInput) hostInput.value = s.setup.publicHost || '';
@@ -573,20 +560,8 @@ export function renderPanel({ version, nodeName, daemonPort }) {
   function renderCommands(s) {
     var serve = 'tailscale serve --bg --https=' + s.setup.servePort + ' http://127.0.0.1:' + s.daemon.port;
     text('serve-cmd', serve);
-    text('firewall-cmd', '.\\\\scripts\\\\firewall-rule.ps1 -Port ' + s.daemon.port);
 
     var localOnly = bindIsLocal(s);
-    // With a loopback bind there is nothing to open: Serve reaches it locally.
-    setStep('step-firewall', localOnly);
-    text('firewall-note', localOnly
-      ? 'Not needed: the daemon only listens on 127.0.0.1, so guests reach it through Tailscale Serve (port ' + s.setup.servePort + ') and nothing else.'
-      : 'Inbound TCP ' + s.daemon.port + ' must be allowed on the Private profile for direct access.');
-
-    var block = document.getElementById('firewall-block');
-    var actions = document.getElementById('firewall-actions');
-    if (block) block.style.display = localOnly ? 'none' : 'block';
-    if (actions) actions.style.display = localOnly ? 'none' : 'flex';
-
     text('exposure-note', localOnly
       ? 'local-only — one tailnet port (' + s.setup.servePort + ', via Serve)'
       : 'directly reachable on ' + s.daemon.bind + ':' + s.daemon.port);
@@ -797,9 +772,6 @@ export function renderPanel({ version, nodeName, daemonPort }) {
   document.getElementById('btn-copy-serve').addEventListener('click', function () {
     copy(document.getElementById('serve-cmd').textContent, 'Serve command');
   });
-  document.getElementById('btn-copy-firewall').addEventListener('click', function () {
-    copy(document.getElementById('firewall-cmd').textContent, 'Firewall command');
-  });
 
   // listener tab -----------------------------------------------------------
   document.getElementById('btn-listener-install').addEventListener('click', async function () {
@@ -950,7 +922,7 @@ export function renderPanel({ version, nodeName, daemonPort }) {
 
   document.getElementById('btn-admin-fix').addEventListener('click', async function () {
     try {
-      var result = await api('/api/admin-fix', { method: 'POST' });
+      var result = await api('/api/serve/repair', { method: 'POST' });
       toast(result.message || 'Admin prompt opened.');
     } catch (error) {
       toast('Could not open the admin prompt: ' + ((error.body && error.body.message) || error.message), true);
@@ -1029,15 +1001,6 @@ export function renderPanel({ version, nodeName, daemonPort }) {
     }
   });
 
-  document.getElementById('btn-repair-full').addEventListener('click', async function () {
-    try {
-      var result = await api('/api/admin-fix', { method: 'POST' });
-      toast(result.message || 'Approve the Windows prompt, then press Re-check.');
-    } catch (error) {
-      toast('Could not open the admin prompt: ' + ((error.body && error.body.message) || error.message), true);
-    }
-  });
-
   ['auto', 'host', 'listener'].forEach(function (name) {
     document.getElementById('role-' + name).addEventListener('click', async function () {
       try {
@@ -1055,7 +1018,7 @@ export function renderPanel({ version, nodeName, daemonPort }) {
     var localOnly = bindIsLocal(state);
     var next = localOnly ? 'tailnet' : 'local';
     var message = localOnly
-      ? 'Expose the daemon directly on the tailnet at port ' + state.daemon.port + '? You would then need the firewall rule.'
+      ? 'Expose the daemon directly on the tailnet at port ' + state.daemon.port + '? This bypasses Tailscale Serve and opens the daemon port to your tailnet.'
       : 'Make the daemon local-only? Guests will reach it only through Tailscale Serve (' + state.setup.servePort + ').';
     if (!confirm(message)) return;
     try {

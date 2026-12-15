@@ -146,6 +146,15 @@ describe('GET / (control panel)', () => {
     assert.match(html, /Add path/);
     assert.match(html, /browser-list/);
     assert.match(html, /Save folders/);
+    assert.match(html, /id="library-spotify-note"/);
+    assert.match(html, /Settings → Local Files → Add a source/);
+    assert.match(html, /bidirectional playback/i);
+    assert.match(html, /id="step-guest"><div class="num">5<\/div>/);
+    assert.doesNotMatch(html, /id="step-firewall"/);
+    assert.doesNotMatch(html, /Windows firewall/);
+    assert.doesNotMatch(html, /firewall-note/);
+    assert.doesNotMatch(html, /firewall-cmd/);
+    assert.doesNotMatch(html, /btn-copy-firewall/);
 
     // The panel is one inline script; a typo there would silently break every
     // button, so compile it here.
@@ -244,6 +253,69 @@ describe('setup API', () => {
   it('404s unknown API routes', async () => {
     const response = await fetch(`${daemon.baseUrl}/api/nope`, { method: 'POST', headers: { 'X-Local-Sync': '1' } });
     assert.equal(response.status, 404);
+  });
+});
+
+describe('fresh peer setup', () => {
+  it('turns the Serve step and guest link green on a fresh peer without saving publicHost', async () => {
+    const peerAppData = await mkdtemp(path.join(TMP_ROOT, 'http-peer-appdata-'));
+    await mkdir(path.join(peerAppData, 'spicetify', 'Extensions'), { recursive: true });
+    await mkdir(path.join(peerAppData, 'Spotify', 'Apps', 'xpui', 'extensions'), { recursive: true });
+    await writeFile(path.join(peerAppData, 'spicetify', 'config-xpui.ini'), '[Setting]\nextensions = adblock.js\n', 'utf8');
+
+    let served = false;
+    const probed = [];
+    const exec = async (command, args = []) => {
+      if (command === 'tailscale' && args[0] === 'status') {
+        return { code: 0, stdout: JSON.stringify({ Self: { DNSName: 'peer.tailnet.test.' } }), stderr: '' };
+      }
+      if (command === 'tailscale' && args[0] === 'serve' && args[1] === '--bg') {
+        served = true;
+        return { code: 0, stdout: '', stderr: '' };
+      }
+      if (command === 'tasklist') return { code: 0, stdout: 'INFO: No tasks', stderr: '' };
+      if (command === 'spicetify') return { code: 0, stdout: 'ok', stderr: '' };
+      return { code: 0, stdout: '', stderr: '' };
+    };
+    const fetchImpl = async (url) => {
+      probed.push(url);
+      if (!served) throw new Error('connect ECONNREFUSED');
+      return { ok: true, status: 200, json: async () => ({ service: 'tailscale-local-sync' }) };
+    };
+
+    const localDaemon = await startTestDaemon({
+      musicDirs: [musicDir],
+      extraConfig: { publicHost: '', servePort: 8443 },
+      setupOptions: { env: { APPDATA: peerAppData }, exec, fetchImpl },
+    });
+    try {
+      const first = await (await fetch(`${localDaemon.baseUrl}/api/status`)).json();
+      assert.equal(first.setup.publicHost, 'peer.tailnet.test');
+      assert.equal(first.setup.guestUrl, 'https://peer.tailnet.test:8443');
+      assert.equal(first.setup.serveReachable, false);
+      assert.ok(probed.includes('https://peer.tailnet.test:8443/health'));
+
+      const goLiveResponse = await fetch(`${localDaemon.baseUrl}/api/golive`, {
+        method: 'POST',
+        headers: { 'X-Local-Sync': '1' },
+      });
+      const live = await goLiveResponse.json();
+      assert.equal(goLiveResponse.status, 200);
+      assert.equal(live.ok, true);
+      assert.equal(live.guestUrl, 'https://peer.tailnet.test:8443');
+      assert.equal(live.serveReachable, true);
+
+      const after = await (await fetch(`${localDaemon.baseUrl}/api/status`)).json();
+      assert.equal(after.setup.publicHost, 'peer.tailnet.test');
+      assert.equal(after.setup.guestUrl, 'https://peer.tailnet.test:8443');
+      assert.equal(after.setup.serveReachable, true);
+
+      const health = await (await fetch(`${localDaemon.baseUrl}/health`)).json();
+      assert.equal(health.guestUrl, 'https://peer.tailnet.test:8443');
+    } finally {
+      await localDaemon.dispose();
+      await rm(peerAppData, { recursive: true, force: true });
+    }
   });
 });
 
@@ -559,10 +631,11 @@ describe('stopping the daemon', () => {
     assert.match(html, /Daemon not reachable/);
     assert.match(html, /Reload page/);
     assert.match(html, /Change exposure/);
-    assert.match(html, /firewall-note/);
+    assert.doesNotMatch(html, /firewall-note/);
     assert.match(html, /Tailscale Serve is not answering/);
     assert.match(html, /Re-run Tailscale Serve/);
-    assert.match(html, /Also fix firewall/);
+    assert.doesNotMatch(html, /Also fix firewall/);
+    assert.doesNotMatch(html, /btn-repair-full/);
     assert.match(html, /This PC is:/);
     assert.match(html, /role-listener/);
     assert.match(html, /stopped working/);

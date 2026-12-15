@@ -63,7 +63,7 @@ More detail:
 | Runtime | Node.js **20+** (bundled in the portable package) |
 | PC | Windows 10/11 (helper scripts are PowerShell; the daemon and extension are cross-platform) |
 | Host | [Tailscale](https://tailscale.com) with HTTPS certificates enabled for your tailnet; [Spicetify](https://spicetify.app) with Spotify |
-| Guest | Tailscale, Spotify, Spicetify — no Node or daemon needed |
+| Guest | Tailscale, Spotify, Spicetify. For local files in both directions, run the portable helper and Tailscale Serve on both PCs (see Two-PC setup) |
 
 ## Quick start
 
@@ -75,7 +75,7 @@ the output is `dist/tailscale-local-sync-portable.zip` (≈34 MB, includes Node)
 1. Unzip on the PC.
 2. Double-click **`Start Local Sync.cmd`** — the control panel opens in your browser.
 3. On the **Setup** tab: choose music folders, click **Go live** (install extension →
-   configure Tailscale Serve → apply Spicetify → firewall, each step reported).
+   configure Tailscale Serve → apply Spicetify, each step reported).
 4. Give the guest link to the other PC.
 
 > Always start it from Explorer / the Desktop shortcut, not from a sandboxed terminal:
@@ -101,6 +101,48 @@ one elevation prompt, or run `scripts/admin-fix.ps1` elevated).
 - **Listener:** **Install** the extension from the host's listener link or your own copy,
   restart Spotify, open **Local Sync**, paste the invite address and press **Join**.
   Use **Disconnect** to leave; nothing reconnects until you press Join again.
+
+## Two-PC setup (bidirectional playback)
+
+Either PC can take over playback by pressing play. Both PCs need the helper daemon and
+Tailscale Serve running, because either PC can be the source of local files.
+
+### On each PC
+
+1. Open PowerShell in the folder where you want the portable build, then run:
+
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -Command "iwr -UseBasicParsing https://raw.githubusercontent.com/SpaciousTeabag/spotify.tailscale_local-sync/main/scripts/bootstrap-portable.ps1 -OutFile $env:TEMP\bootstrap-portable.ps1; & $env:TEMP\bootstrap-portable.ps1"
+   ```
+
+   This creates `tailscale-local-sync-portable\` and `tailscale-local-sync-portable.zip`
+   in the current folder.
+2. Run `tailscale-local-sync-portable\Start Local Sync.cmd`. The control panel opens at
+   `http://127.0.0.1:47821`.
+3. On the **Setup** tab:
+   - Add that PC's local music folder and click **Save folders**. For bidirectional
+     playback, also add the same folder in Spotify under **Settings → Local Files →
+     Add a source**.
+   - Confirm step 4 shows the PC's MagicDNS name and a reachable HTTPS Tailscale Serve
+     link. Save and click **Configure Serve** if needed, approving the admin prompt.
+   - Close Spotify completely, click **Go live** to install the extension, configure
+     Serve and apply Spicetify, then reopen Spotify.
+4. Repeat on the second PC. Put a local file on PC A only and a different local file on
+   PC B only if you want to test local-file takeover.
+5. Start the room on PC A. In Spotify press `Ctrl+Shift+L`, click **Start hosting**, and
+   copy the guest link from the panel. On PC B press `Ctrl+Shift+L`, paste A's link into
+   **Join a host**, and click **Join**. Joining is always an explicit click.
+6. Run the check script from either PC's `tailscale-local-sync-portable` folder:
+
+   ```powershell
+   .\runtime\node.exe .\scripts\two-pc-check.mjs --a https://PC-A.<tailnet>.ts.net:8443 --b https://PC-B.<tailnet>.ts.net:8443 --both --timeout 60000
+   ```
+
+   Press play on PC A's local file, then press play on PC B's local file while the script
+   waits. The script checks that the source advances and the listener's native Spotify is
+   paused while its audio element advances. For catalog tracks, rerun with `--both` and
+   press play on a normal Spotify track on each PC; the script checks the listener plays
+   the same track with its position advancing.
 
 ## Configuration
 
