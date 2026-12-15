@@ -7,7 +7,7 @@
   1. downloads the selected GitHub branch archive into a build folder
   2. downloads Node.js win-x64 (cached) and uses its npm to install dependencies
   3. runs scripts\make-portable.ps1
-  4. copies the portable folder and zip into -OutDir (default: the directory this script was run from)
+  4. copies the portable folder into -OutDir (default: the directory this script was run from)
   Re-running updates the code and rebuilds while keeping tailscale-local-sync-portable\config.json and its .cache.
 
 .PARAMETER Repo
@@ -17,7 +17,7 @@
   Git branch or tag to pull. Default: main
 
 .PARAMETER OutDir
-  Directory for the finished portable folder and zip. Default: current working directory.
+  Directory for the finished portable folder. Default: current working directory.
 
 .PARAMETER WorkDir
   Scratch folder for the source checkout and build. Default: %TEMP%\tailscale-local-sync-build
@@ -78,7 +78,6 @@ if ($OutDir -eq $WorkDir -or $OutDir.StartsWith($WorkDir + [System.IO.Path]::Dir
 }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $outPortable = Join-Path $OutDir 'tailscale-local-sync-portable'
-$outZip = Join-Path $OutDir 'tailscale-local-sync-portable.zip'
 
 # Preserve the running portable copy's config and cache across rebuilds.
 $preserve = Join-Path ([System.IO.Path]::GetTempPath()) ("local-sync-preserve-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -166,13 +165,10 @@ try {
 }
 
 $builtPortable = Join-Path $WorkDir 'dist\portable'
-$builtZip = Join-Path $WorkDir 'dist\tailscale-local-sync-portable.zip'
 if (-not (Test-Path $builtPortable)) { throw "Portable build folder missing: $builtPortable" }
-if (-not (Test-Path $builtZip)) { throw "Portable zip missing: $builtZip" }
 
 if (Test-Path $outPortable) { Remove-Item -Recurse -Force $outPortable }
 Copy-Item -Recurse -Force $builtPortable $outPortable
-Copy-Item -Force $builtZip $outZip
 
 if ($hadConfig) {
     Copy-Item -Force (Join-Path $preserve 'config.json') (Join-Path $outPortable 'config.json')
@@ -185,7 +181,6 @@ Remove-Item -Recurse -Force $preserve
 
 Write-Host ''
 Write-Host "Portable folder: $outPortable"
-Write-Host "Portable zip:    $outZip"
 Write-Host "Run it:          $(Join-Path $outPortable 'Start Local Sync.cmd')"
 if ($Launch) {
     Start-Process -FilePath (Join-Path $outPortable 'Start Local Sync.cmd')

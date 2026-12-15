@@ -1,12 +1,11 @@
 <#
 .SYNOPSIS
-  Builds the portable, self-contained package you can hand to another machine.
+  Builds the portable, self-contained folder you can hand to another machine.
 
 .DESCRIPTION
   1. finds/downloads the Node.js LTS win-x64 zip (cached under .cache/downloads)
   2. builds dist/portable via scripts/make-portable.mjs (flattens node_modules)
   3. copies node.exe + its LICENSE into dist/portable/runtime
-  4. zips everything to dist/tailscale-local-sync-portable.zip
 
 .EXAMPLE
   ./scripts/make-portable.ps1
@@ -17,8 +16,7 @@
 [CmdletBinding()]
 param(
     [string]$Version = 'v22.24.0',
-    [string]$Output = 'dist/portable',
-    [string]$ZipPath = 'dist/tailscale-local-sync-portable.zip'
+    [string]$Output = 'dist/portable'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -64,15 +62,6 @@ Remove-Item $temp -Recurse -Force
 $nodeSize = [Math]::Round((Get-Item (Join-Path $runtime 'node.exe')).Length / 1MB, 1)
 Write-Host "Bundled node.exe: $nodeSize MB"
 
-$zipFull = Join-Path $projectRoot $ZipPath
-$zipDir = Split-Path -Parent $zipFull
-New-Item -ItemType Directory -Force -Path $zipDir | Out-Null
-if (Test-Path $zipFull) { Remove-Item $zipFull -Force }
-
-Write-Host 'Zipping ...'
-Compress-Archive -Path (Join-Path $target '*') -DestinationPath $zipFull -CompressionLevel Optimal
-
-$zipSize = [Math]::Round((Get-Item $zipFull).Length / 1MB, 1)
 Write-Host ''
-Write-Host "Portable package: $zipFull ($zipSize MB)"
-Write-Host 'Hand that zip to the other machine: unzip, then double-click "Start Local Sync.cmd".'
+Write-Host "Portable folder: $target"
+Write-Host 'Copy that folder to the other machine and double-click "Start Local Sync.cmd".'

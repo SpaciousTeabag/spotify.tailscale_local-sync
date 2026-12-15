@@ -28,7 +28,7 @@ over your tailnet on **one HTTPS port** (Tailscale Serve).
   auto-join or endless retry loop.
 - **Control panel** — one-click **Go live**, folder picker that can browse every drive,
   setup steps, **Tailscale Serve** repair, listener instructions, status, FAQ.
-- **Portable package** — a zip with a bundled Node runtime; no install on the other PC.
+- **Portable package** — a self-contained folder with a bundled Node runtime; no install on the other PC.
 - **Diagnostics** — a health check before joining, `scripts/diagnose.ps1`, and
   actionable errors (file held by Spotify, restricted daemon, Serve missing, no daemon).
 
@@ -70,9 +70,11 @@ More detail:
 ### Option A — portable package (recommended for sharing)
 
 Build it once with `scripts/make-portable.ps1` (Windows) or `scripts/make-portable.mjs`;
-the output is `dist/tailscale-local-sync-portable.zip` (≈34 MB, includes Node).
+the output is the `dist/portable` folder (includes Node). On a fresh PC with no git or
+Node, use the bootstrap command in Two-PC setup to fetch and build
+`tailscale-local-sync-portable\` in the current folder.
 
-1. Unzip on the PC.
+1. Copy the portable folder to the PC.
 2. Double-click **`Start Local Sync.cmd`** — the control panel opens in your browser.
 3. On the **Setup** tab: choose music folders, click **Go live** (install extension →
    configure Tailscale Serve → apply Spicetify, each step reported).
@@ -115,8 +117,7 @@ Tailscale Serve running, because either PC can be the source of local files.
    powershell -NoProfile -ExecutionPolicy Bypass -Command "iwr -UseBasicParsing https://raw.githubusercontent.com/SpaciousTeabag/spotify.tailscale_local-sync/main/scripts/bootstrap-portable.ps1 -OutFile $env:TEMP\bootstrap-portable.ps1; & $env:TEMP\bootstrap-portable.ps1"
    ```
 
-   This creates `tailscale-local-sync-portable\` and `tailscale-local-sync-portable.zip`
-   in the current folder.
+   This creates `tailscale-local-sync-portable\` in the current folder.
 2. Run `tailscale-local-sync-portable\Start Local Sync.cmd`. The control panel opens at
    `http://127.0.0.1:47821`.
 3. On the **Setup** tab:
