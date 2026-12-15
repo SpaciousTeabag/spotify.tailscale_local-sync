@@ -1,0 +1,24 @@
+{
+  "name": "tailscale-local-sync",
+  "version": "2.1.1",
+  "private": true,
+  "type": "module",
+  "description": "Stream a host's Spotify local files to guests over a Tailscale tailnet (Spicetify extension + local helper daemon).",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node daemon/index.js",
+    "app": "node daemon/index.js --open",
+    "dev": "node --watch daemon/index.js",
+    "test": "node --test test/",
+    "test:inproc": "node --test --test-isolation=none \"test/*.test.js\"",
+    "print-config": "node daemon/index.js --print-config",
+    "portable": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/make-portable.ps1"
+  },
+  "dependencies": {
+    "music-metadata": "^13.5.0",
+    "ws": "^8.23.2"
+  }
+}

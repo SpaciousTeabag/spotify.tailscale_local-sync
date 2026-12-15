@@ -1,0 +1,13 @@
+{
+  "port": 47821,
+  "bind": "127.0.0.1",
+  "musicDirs": [
+    "C:\\Users\\oelle\\Music\\SpotifyLibrary"
+  ],
+  "cacheDir": ".cache",
+  "nodeName": "my-desktop",
+  "watch": true,
+  "allowOrigins": ["*"],
+  "servePort": 8443,
+  "publicHost": ""
+}
