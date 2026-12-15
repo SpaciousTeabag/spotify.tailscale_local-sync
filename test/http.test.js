@@ -247,6 +247,69 @@ describe('setup API', () => {
   });
 });
 
+describe('fresh peer setup', () => {
+  it('turns step 4 and step 6 green on a fresh peer without saving publicHost', async () => {
+    const peerAppData = await mkdtemp(path.join(TMP_ROOT, 'http-peer-appdata-'));
+    await mkdir(path.join(peerAppData, 'spicetify', 'Extensions'), { recursive: true });
+    await mkdir(path.join(peerAppData, 'Spotify', 'Apps', 'xpui', 'extensions'), { recursive: true });
+    await writeFile(path.join(peerAppData, 'spicetify', 'config-xpui.ini'), '[Setting]\nextensions = adblock.js\n', 'utf8');
+
+    let served = false;
+    const probed = [];
+    const exec = async (command, args = []) => {
+      if (command === 'tailscale' && args[0] === 'status') {
+        return { code: 0, stdout: JSON.stringify({ Self: { DNSName: 'peer.tailnet.test.' } }), stderr: '' };
+      }
+      if (command === 'tailscale' && args[0] === 'serve' && args[1] === '--bg') {
+        served = true;
+        return { code: 0, stdout: '', stderr: '' };
+      }
+      if (command === 'tasklist') return { code: 0, stdout: 'INFO: No tasks', stderr: '' };
+      if (command === 'spicetify') return { code: 0, stdout: 'ok', stderr: '' };
+      return { code: 0, stdout: '', stderr: '' };
+    };
+    const fetchImpl = async (url) => {
+      probed.push(url);
+      if (!served) throw new Error('connect ECONNREFUSED');
+      return { ok: true, status: 200, json: async () => ({ service: 'tailscale-local-sync' }) };
+    };
+
+    const localDaemon = await startTestDaemon({
+      musicDirs: [musicDir],
+      extraConfig: { publicHost: '', servePort: 8443 },
+      setupOptions: { env: { APPDATA: peerAppData }, exec, fetchImpl },
+    });
+    try {
+      const first = await (await fetch(`${localDaemon.baseUrl}/api/status`)).json();
+      assert.equal(first.setup.publicHost, 'peer.tailnet.test');
+      assert.equal(first.setup.guestUrl, 'https://peer.tailnet.test:8443');
+      assert.equal(first.setup.serveReachable, false);
+      assert.ok(probed.includes('https://peer.tailnet.test:8443/health'));
+
+      const goLiveResponse = await fetch(`${localDaemon.baseUrl}/api/golive`, {
+        method: 'POST',
+        headers: { 'X-Local-Sync': '1' },
+      });
+      const live = await goLiveResponse.json();
+      assert.equal(goLiveResponse.status, 200);
+      assert.equal(live.ok, true);
+      assert.equal(live.guestUrl, 'https://peer.tailnet.test:8443');
+      assert.equal(live.serveReachable, true);
+
+      const after = await (await fetch(`${localDaemon.baseUrl}/api/status`)).json();
+      assert.equal(after.setup.publicHost, 'peer.tailnet.test');
+      assert.equal(after.setup.guestUrl, 'https://peer.tailnet.test:8443');
+      assert.equal(after.setup.serveReachable, true);
+
+      const health = await (await fetch(`${localDaemon.baseUrl}/health`)).json();
+      assert.equal(health.guestUrl, 'https://peer.tailnet.test:8443');
+    } finally {
+      await localDaemon.dispose();
+      await rm(peerAppData, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('folder picker', () => {
   const headers = { 'X-Local-Sync': '1' };
 
