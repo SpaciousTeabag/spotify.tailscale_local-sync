@@ -167,9 +167,8 @@ and Tailscale Serve running, because either PC can be the source of local files.
    ```
 
    This pulls the repository from GitHub, downloads Node, installs dependencies, and
-   creates `tailscale-local-sync-portable\` and `tailscale-local-sync-portable.zip` in
-   the current folder. Re-running it updates the code while preserving the portable
-   `config.json` and `.cache`.
+   creates `tailscale-local-sync-portable\` in the current folder. Re-running it
+   updates the code while preserving the portable `config.json` and `.cache`.
 2. Run `tailscale-local-sync-portable\Start Local Sync.cmd`. The control panel opens
    at `http://127.0.0.1:47821`.
 3. On the **Setup** tab:
@@ -437,10 +436,10 @@ Windows PC with PowerShell (no git or Node needed):
 powershell -NoProfile -ExecutionPolicy Bypass -Command "iwr -UseBasicParsing https://raw.githubusercontent.com/SpaciousTeabag/spotify.tailscale_local-sync/main/scripts/bootstrap-portable.ps1 -OutFile $env:TEMP\bootstrap-portable.ps1; & $env:TEMP\bootstrap-portable.ps1"
 ```
 
-It writes `tailscale-local-sync-portable\` and `tailscale-local-sync-portable.zip`
-(~34 MB, with a bundled `runtime\node.exe` and flattened `node_modules`). Re-running
-updates the code and preserves the portable `config.json` and `.cache`. From a source
-checkout, `./scripts/make-portable.ps1` writes the same package under `dist/`.
+It writes `tailscale-local-sync-portable\` (with a bundled `runtime\node.exe` and
+flattened `node_modules`). Re-running updates the code and preserves the portable
+`config.json` and `.cache`. From a source checkout, `./scripts/make-portable.ps1`
+writes the same folder under `dist/portable`.
 
 Follow the **Two-PC setup** steps above on each portable copy: add folders in both
 the panel and Spotify, run **Go live**, then host on one PC and join from the other.
