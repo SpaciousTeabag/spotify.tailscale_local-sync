@@ -289,6 +289,9 @@ export function createSetupService({
   }
 
   async function probeServe(force = false) {
+    // Resolve the MagicDNS name before building the probe URL. On a fresh
+    // profile inspect()/goLive() reach here before any stored publicHost exists.
+    if (!effectivePublicHost()) await detectTailscale();
     const url = guestUrl();
     if (!url) return { reachable: false, url: null, error: 'No guest host configured yet.' };
     const now = Date.now();
