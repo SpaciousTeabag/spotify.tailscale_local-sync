@@ -175,7 +175,6 @@ scripts/                 Windows helpers: install, serve repair, firewall, autos
 test/                    node:test suites + helpers (fake DOM, WS client, fixtures)
 docs/USAGE.md            detailed usage guide
 ARCHITECTURE.md          contributor/LLM reference
-CONTRIBUTING.md          git workflow and conventions
 SECURITY.md              threat model and reporting
 CHANGELOG.md             release notes
 config.example.json      configuration template
@@ -201,10 +200,6 @@ pnpm install
 ./scripts/make-portable.ps1
 ```
 
-## Contributing
-
-Contributions welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) (branch model,
-commit style, PR checklist) and [ARCHITECTURE.md](ARCHITECTURE.md) (invariants) first.
 CI runs the suite on Windows with Node 20 and 22 (`.github/workflows/ci.yml`).
 
 ## Security

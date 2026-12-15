@@ -8,7 +8,6 @@ Companion documents:
 
 - [`README.md`](README.md) — what the project is, quick start, repository map
 - [`docs/USAGE.md`](docs/USAGE.md) — full user guide (setup steps, FAQ, troubleshooting)
-- [`CONTRIBUTING.md`](CONTRIBUTING.md) — git workflow, PR checklist, code conventions
 - [`CHANGELOG.md`](CHANGELOG.md) — release history and rationale
 
 ---
@@ -398,10 +397,10 @@ is the supported off switch.)
   daemon version; the beacon shows the extension version.)
 - `CHANGELOG.md` newest-first; one section per version, plain language plus *why*.
 - Stable baseline snapshot: `dist/tailscale-local-sync-vX.Y.Z-source.zip` (made manually;
-  see the release checklist in `CONTRIBUTING.md`).
+  see the release checklist below).
 - Portable build: `scripts/make-portable.ps1` (Windows) or `scripts/make-portable.mjs`;
-  bundles `runtime/node.exe` and dependencies into `dist/portable` and zips to
-  `dist/tailscale-local-sync-portable.zip`. The zip excludes `config.json`.
+  bundles `runtime/node.exe` and dependencies into `dist/portable`. The folder excludes
+  `config.json`.
 - Release checklist: tests green → bump the three versions → CHANGELOG section → build
   portable → smoke-test `/health` and a host+guest join → commit + `git tag vX.Y.Z`.
 
