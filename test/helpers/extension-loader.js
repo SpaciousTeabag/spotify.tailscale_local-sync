@@ -3,6 +3,7 @@
 import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { WebSocket } from 'ws';
 import { createFakeDom, createSpicetifyMock } from './fake-dom.js';
 
 const EXTENSION_PATH = path.join(process.cwd(), 'extension', 'local-sync.js');
