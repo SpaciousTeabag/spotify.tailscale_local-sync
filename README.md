@@ -184,7 +184,7 @@ config.example.json      configuration template
 
 ```powershell
 pnpm install
-pnpm test                    # node --test test/
+pnpm test
 pnpm test:inproc             # same, single process (needed where subprocess spawning is blocked)
 pnpm dev                     # daemon with --watch
 ```

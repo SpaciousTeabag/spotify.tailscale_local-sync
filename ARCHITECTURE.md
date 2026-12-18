@@ -368,12 +368,13 @@ is the supported off switch.)
 
 - Runner: `node:test`; helper `test/helpers/startTestDaemon` starts a real daemon on an
   ephemeral port with a temp config/cache. No frameworks, no mocks for HTTP.
-- Commands: `pnpm test` (`node --test test/`) or, in environments where child-process
-  spawning is blocked, `node --test --test-isolation=none "test/*.test.js"` (what we used
-  in this sandbox).
+- Commands: `pnpm test` (explicitly lists the `test/*.test.js` files) or, in environments
+  where child-process spawning is blocked, `pnpm test:inproc` (same list with
+  `--test-isolation=none`).
 - `test/helpers/fake-dom.js` models the tiny DOM the extension uses (elements, style,
   events, querySelector for `.main-actionButtons`). `extension-loader.js` runs the
-  extension in a `vm` sandbox with a mocked `Spicetify`/`fetch`/`WebSocket`/localStorage.
+  extension in a `vm` sandbox with a mocked `Spicetify` and localStorage, real `fetch`,
+  and the `ws` package's `WebSocket`.
   Extend the fake DOM when a new selector is needed rather than weakening the extension.
 - **Beware environment-dependent tests.** Tests must not depend on ports or hosts that a
   developer machine may have live. Use ephemeral ports (`port: 0`), temp dirs, and
@@ -388,7 +389,6 @@ is the supported off switch.)
   subfolder, `never joins a host without an explicit click`, `mirrors` was removed with
   the feature, topbar mount/fallback, guest drift, duration from daemon metadata,
   `SESSION_END` stops the stream.
-- Expected current count: **209 tests** (check the final line of output; it grows).
 
 ## 11. Build, versioning, release
 
