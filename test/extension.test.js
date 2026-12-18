@@ -18,8 +18,11 @@ before(async () => {
 });
 
 after(async () => {
-  await daemon?.dispose();
-  await rm(musicDir, { recursive: true, force: true });
+  try {
+    await daemon?.dispose();
+  } finally {
+    await rm(musicDir, { recursive: true, force: true });
+  }
 });
 
 function localUriFor(track) {
@@ -298,16 +301,17 @@ describe('daemon info', () => {
       musicDirs: [musicDir],
       extraConfig: { publicHost: 'obz-laptop.tailbef6a.ts.net', servePort: 8443 },
     });
-    const extension = await loadExtension({
-      settings: { mode: 'off', hostBase: localDaemon.baseUrl },
-      daemonBase: localDaemon.baseUrl,
-    });
+    let extension;
     try {
+      extension = await loadExtension({
+        settings: { mode: 'off', hostBase: localDaemon.baseUrl },
+        daemonBase: localDaemon.baseUrl,
+      });
       await extension.internals.refreshDaemonInfo();
       assert.equal(extension.internals.status.guestUrl, 'https://obz-laptop.tailbef6a.ts.net:8443');
       assert.equal(extension.internals.status.libraryTracks, 4);
     } finally {
-      extension.internals.dispose();
+      extension?.internals.dispose();
       await localDaemon.dispose();
     }
   });
@@ -329,14 +333,15 @@ describe('daemon discovery', () => {
 
   it('keeps the configured address when it answers', async () => {
     const localDaemon = await startTestDaemon({ musicDirs: [musicDir] });
-    const extension = await loadExtension({
-      settings: { mode: 'off', hostBase: localDaemon.baseUrl },
-      daemonBase: localDaemon.baseUrl,
-    });
+    let extension;
     try {
+      extension = await loadExtension({
+        settings: { mode: 'off', hostBase: localDaemon.baseUrl },
+        daemonBase: localDaemon.baseUrl,
+      });
       assert.equal(await extension.internals.resolveDaemonBase(), localDaemon.baseUrl);
     } finally {
-      extension.internals.dispose();
+      extension?.internals.dispose();
       await localDaemon.dispose();
     }
   });
@@ -360,11 +365,12 @@ describe('daemon discovery', () => {
 
   it('never joins a host without an explicit click', async () => {
     const localDaemon = await startTestDaemon({ musicDirs: [musicDir] });
-    const extension = await loadExtension({
-      settings: { mode: 'guest', joinBase: localDaemon.baseUrl },
-      daemonBase: localDaemon.baseUrl,
-    });
+    let extension;
     try {
+      extension = await loadExtension({
+        settings: { mode: 'guest', joinBase: localDaemon.baseUrl },
+        daemonBase: localDaemon.baseUrl,
+      });
       // A saved guest session must not reconnect on load; the address is kept for
       // convenience but the user has to press Join.
       assert.equal(extension.internals.settings.mode, 'off');
@@ -372,7 +378,7 @@ describe('daemon discovery', () => {
       assert.equal(extension.internals.guestEngine?.client ?? null, null);
       assert.equal(extension.internals.settings.joinBase, localDaemon.baseUrl, 'the last host stays prefilled');
     } finally {
-      extension.internals.dispose();
+      extension?.internals.dispose();
       await localDaemon.dispose();
     }
   });
@@ -413,12 +419,13 @@ describe('host mode against a live daemon', () => {
     const guest = await TestClient.connect(daemon.wsUrl, { role: 'guest', nodeName: 'guest-host-test' });
     const track = tracks.find((candidate) => candidate.title === 'First Song');
 
-    const extension = await loadExtension({
-      settings: { mode: 'host', hostBase: daemon.baseUrl },
-      daemonBase: daemon.baseUrl,
-      player: { data: { item: hostItemFor(track) }, playing: true, progress: 42000 },
-    });
+    let extension;
     try {
+      extension = await loadExtension({
+        settings: { mode: 'host', hostBase: daemon.baseUrl },
+        daemonBase: daemon.baseUrl,
+        player: { data: { item: hostItemFor(track) }, playing: true, progress: 42000 },
+      });
       const frame = await guest.waitFor('SYNC_STATE', 8000);
       assert.equal(frame.payload.trackType, 'local');
       assert.equal(frame.payload.localTrackId, track.id, 'host must resolve the real daemon track id');
@@ -430,7 +437,7 @@ describe('host mode against a live daemon', () => {
       await waitUntil(() => extension.internals.status.phase === 'hosting', { label: 'hosting phase' });
       await waitUntil(() => extension.internals.status.guests === 1, { label: 'guest count' });
     } finally {
-      extension.internals.dispose();
+      extension?.internals.dispose();
       guest.close();
     }
   });
@@ -439,22 +446,23 @@ describe('host mode against a live daemon', () => {
     const guest = await TestClient.connect(daemon.wsUrl, { role: 'guest', nodeName: 'guest-duration' });
     const track = tracks.find((candidate) => candidate.title === 'First Song');
 
-    const extension = await loadExtension({
-      settings: { mode: 'host', hostBase: daemon.baseUrl },
-      daemonBase: daemon.baseUrl,
-      // No duration anywhere in Spotify's own item, like a real local file.
-      player: {
-        data: { item: { uri: localUriFor(track), metadata: { title: '', artist_name: '', album_title: '' } } },
-        playing: true,
-        progress: 1000,
-      },
-    });
+    let extension;
     try {
+      extension = await loadExtension({
+        settings: { mode: 'host', hostBase: daemon.baseUrl },
+        daemonBase: daemon.baseUrl,
+        // No duration anywhere in Spotify's own item, like a real local file.
+        player: {
+          data: { item: { uri: localUriFor(track), metadata: { title: '', artist_name: '', album_title: '' } } },
+          playing: true,
+          progress: 1000,
+        },
+      });
       const frame = await guest.waitFor('SYNC_STATE', 8000);
       assert.equal(frame.payload.metadata.durationMs, track.durationMs);
       assert.ok(frame.payload.metadata.durationMs > 0, 'duration must not be zero');
     } finally {
-      extension.internals.dispose();
+      extension?.internals.dispose();
       guest.close();
     }
   });
@@ -463,21 +471,22 @@ describe('host mode against a live daemon', () => {
     const guest = await TestClient.connect(daemon.wsUrl, { role: 'guest', nodeName: 'guest-events' });
     const track = tracks.find((candidate) => candidate.title === 'Second Song');
 
-    const extension = await loadExtension({
-      settings: { mode: 'host', hostBase: daemon.baseUrl },
-      daemonBase: daemon.baseUrl,
-      player: {
-        data: {
-          item: {
-            uri: 'spotify:track:4uLU6hMCjMI75M1A2tKUQC',
-            metadata: { title: 'Catalog Track', artist_name: 'Someone', album_title: 'Some Album', duration: 200000 },
-          },
-        },
-        playing: true,
-        progress: 10000,
-      },
-    });
+    let extension;
     try {
+      extension = await loadExtension({
+        settings: { mode: 'host', hostBase: daemon.baseUrl },
+        daemonBase: daemon.baseUrl,
+        player: {
+          data: {
+            item: {
+              uri: 'spotify:track:4uLU6hMCjMI75M1A2tKUQC',
+              metadata: { title: 'Catalog Track', artist_name: 'Someone', album_title: 'Some Album', duration: 200000 },
+            },
+          },
+          playing: true,
+          progress: 10000,
+        },
+      });
       const first = await guest.waitFor('SYNC_STATE', 8000);
       assert.equal(first.payload.trackType, 'catalog');
       assert.equal(first.payload.localTrackId, null);
@@ -499,7 +508,7 @@ describe('host mode against a live daemon', () => {
       assert.equal(fourth.payload.event, 'PAUSE');
       assert.equal(fourth.payload.isPlaying, false);
     } finally {
-      extension.internals.dispose();
+      extension?.internals.dispose();
       guest.close();
     }
   });
@@ -510,12 +519,13 @@ describe('guest mode against a live daemon', () => {
     const host = await TestClient.connect(daemon.wsUrl, { role: 'host', nodeName: 'guest-mode-host' });
     const track = tracks.find((candidate) => candidate.title === 'First Song');
 
-    const extension = await loadExtension({
-      settings: { mode: 'guest', joinBase: daemon.baseUrl },
-      daemonBase: daemon.baseUrl,
-      player: { playing: true, progress: 0 },
-    });
+    let extension;
     try {
+      extension = await loadExtension({
+        settings: { mode: 'guest', joinBase: daemon.baseUrl },
+        daemonBase: daemon.baseUrl,
+        player: { playing: true, progress: 0 },
+      });
       // v2: joining is explicit — a saved session never connects on its own.
       await extension.internals.joinSession(daemon.baseUrl);
       await host.waitFor('GUEST_JOINED', 8000);
@@ -536,7 +546,7 @@ describe('guest mode against a live daemon', () => {
       assert.equal(overlay.style.display, 'block');
       assert.equal(overlay.querySelector('.tls-ov-title').textContent, 'First Song');
     } finally {
-      extension.internals.dispose();
+      extension?.internals.dispose();
       host.close();
     }
   });
@@ -545,12 +555,13 @@ describe('guest mode against a live daemon', () => {
     const host = await TestClient.connect(daemon.wsUrl, { role: 'host', nodeName: 'guest-drift-host' });
     const track = tracks.find((candidate) => candidate.title === 'First Song');
 
-    const extension = await loadExtension({
-      settings: { mode: 'guest', joinBase: daemon.baseUrl },
-      daemonBase: daemon.baseUrl,
-      player: { playing: false },
-    });
+    let extension;
     try {
+      extension = await loadExtension({
+        settings: { mode: 'guest', joinBase: daemon.baseUrl },
+        daemonBase: daemon.baseUrl,
+        player: { playing: false },
+      });
       // v2: joining is explicit — a saved session never connects on its own.
       await extension.internals.joinSession(daemon.baseUrl);
       await host.waitFor('GUEST_JOINED', 8000);
@@ -573,7 +584,7 @@ describe('guest mode against a live daemon', () => {
       host.send(syncFrame({ localTrackId: track.id, positionMs: 30000 }));
       await waitUntil(() => audio.currentTime > 20, { label: 'drift correction', timeoutMs: 4000 });
     } finally {
-      extension.internals.dispose();
+      extension?.internals.dispose();
       host.close();
     }
   });
@@ -582,12 +593,13 @@ describe('guest mode against a live daemon', () => {
     const host = await TestClient.connect(daemon.wsUrl, { role: 'host', nodeName: 'guest-duration-host' });
     const track = tracks.find((candidate) => candidate.title === 'First Song');
 
-    const extension = await loadExtension({
-      settings: { mode: 'guest', joinBase: daemon.baseUrl },
-      daemonBase: daemon.baseUrl,
-      player: { playing: false },
-    });
+    let extension;
     try {
+      extension = await loadExtension({
+        settings: { mode: 'guest', joinBase: daemon.baseUrl },
+        daemonBase: daemon.baseUrl,
+        player: { playing: false },
+      });
       // v2: joining is explicit — a saved session never connects on its own.
       await extension.internals.joinSession(daemon.baseUrl);
       await host.waitFor('GUEST_JOINED', 8000);
@@ -605,7 +617,7 @@ describe('guest mode against a live daemon', () => {
       const time = overlay.querySelector('.tls-ov-time');
       await waitUntil(() => /3:00/.test(time.textContent), { label: 'duration from the stream' });
     } finally {
-      extension.internals.dispose();
+      extension?.internals.dispose();
       host.close();
     }
   });
@@ -614,12 +626,13 @@ describe('guest mode against a live daemon', () => {
     const host = await TestClient.connect(daemon.wsUrl, { role: 'host', nodeName: 'guest-catalog-host' });
     const track = tracks.find((candidate) => candidate.title === 'First Song');
 
-    const extension = await loadExtension({
-      settings: { mode: 'guest', joinBase: daemon.baseUrl },
-      daemonBase: daemon.baseUrl,
-      player: { playing: true },
-    });
+    let extension;
     try {
+      extension = await loadExtension({
+        settings: { mode: 'guest', joinBase: daemon.baseUrl },
+        daemonBase: daemon.baseUrl,
+        player: { playing: true },
+      });
       // v2: joining is explicit — a saved session never connects on its own.
       await extension.internals.joinSession(daemon.baseUrl);
       await host.waitFor('GUEST_JOINED', 8000);
@@ -636,19 +649,20 @@ describe('guest mode against a live daemon', () => {
       const overlay = extension.dom.document.getElementById('tls-overlay');
       assert.equal(overlay.style.display, 'none', 'overlay hides for catalog playback');
     } finally {
-      extension.internals.dispose();
+      extension?.internals.dispose();
       host.close();
     }
   });
 
   it('warns instead of playing when the host file is unresolved', async () => {
     const host = await TestClient.connect(daemon.wsUrl, { role: 'host', nodeName: 'guest-missing-host' });
-    const extension = await loadExtension({
-      settings: { mode: 'guest', joinBase: daemon.baseUrl },
-      daemonBase: daemon.baseUrl,
-      player: { playing: false },
-    });
+    let extension;
     try {
+      extension = await loadExtension({
+        settings: { mode: 'guest', joinBase: daemon.baseUrl },
+        daemonBase: daemon.baseUrl,
+        player: { playing: false },
+      });
       // v2: joining is explicit — a saved session never connects on its own.
       await extension.internals.joinSession(daemon.baseUrl);
       await host.waitFor('GUEST_JOINED', 8000);
@@ -659,7 +673,7 @@ describe('guest mode against a live daemon', () => {
       );
       assert.equal(extension.audioElements().length, 0, 'no audio element should be created');
     } finally {
-      extension.internals.dispose();
+      extension?.internals.dispose();
       host.close();
     }
   });
@@ -668,12 +682,13 @@ describe('guest mode against a live daemon', () => {
   it('stops the stream when the host ends the session', async () => {
     const host = await TestClient.connect(daemon.wsUrl, { role: 'host', nodeName: 'guest-end-host' });
     const track = tracks.find((candidate) => candidate.title === 'First Song');
-    const extension = await loadExtension({
-      settings: { mode: 'guest', joinBase: daemon.baseUrl },
-      daemonBase: daemon.baseUrl,
-      player: { playing: true },
-    });
+    let extension;
     try {
+      extension = await loadExtension({
+        settings: { mode: 'guest', joinBase: daemon.baseUrl },
+        daemonBase: daemon.baseUrl,
+        player: { playing: true },
+      });
       // v2: joining is explicit — a saved session never connects on its own.
       await extension.internals.joinSession(daemon.baseUrl);
       await host.waitFor('GUEST_JOINED', 8000);
@@ -685,7 +700,7 @@ describe('guest mode against a live daemon', () => {
       await waitUntil(() => audio.src === '', { label: 'stream stopped' });
       assert.equal(audio.paused, true);
     } finally {
-      extension.internals.dispose();
+      extension?.internals.dispose();
       host.close();
     }
   });
@@ -726,9 +741,15 @@ describe('bidirectional takeover', () => {
   });
 
   after(async () => {
-    await daemonA?.dispose();
-    await daemonB?.dispose();
-    await rm(dirB, { recursive: true, force: true });
+    try {
+      await daemonA?.dispose();
+    } finally {
+      try {
+        await daemonB?.dispose();
+      } finally {
+        await rm(dirB, { recursive: true, force: true });
+      }
+    }
   });
 
   function catalogItem(uri, title) {
@@ -741,12 +762,13 @@ describe('bidirectional takeover', () => {
       daemonBase: daemonA.baseUrl,
       player: { data: { item: hostItemFor(trackA) }, playing: true, progress: 42000, volume: 0.7 },
     });
-    const guestExt = await loadExtension({
-      settings: { mode: 'off', hostBase: daemonB.baseUrl, joinBase: daemonA.baseUrl, nodeName: 'node-b' },
-      daemonBase: daemonB.baseUrl,
-      player: { data: { item: hostItemFor(trackB) }, playing: false, progress: 5000, volume: 0.7 },
-    });
+    let guestExt;
     try {
+      guestExt = await loadExtension({
+        settings: { mode: 'off', hostBase: daemonB.baseUrl, joinBase: daemonA.baseUrl, nodeName: 'node-b' },
+        daemonBase: daemonB.baseUrl,
+        player: { data: { item: hostItemFor(trackB) }, playing: false, progress: 5000, volume: 0.7 },
+      });
       await waitUntil(() => hostExt.internals.status.phase === 'hosting' && hostExt.internals.status.actingAs === 'source', {
         label: 'host source',
       });
@@ -791,8 +813,8 @@ describe('bidirectional takeover', () => {
       assert.equal(guestExt.spicetify.state.playing, false, 'the guest Spotify is paused');
       assert.ok(guestExt.spicetify.calls.pause > 0, 'Spicetify.Player.pause was called on the guest');
     } finally {
+      guestExt?.internals.dispose();
       hostExt.internals.dispose();
-      guestExt.internals.dispose();
     }
   });
 
@@ -802,21 +824,22 @@ describe('bidirectional takeover', () => {
       daemonBase: daemonA.baseUrl,
       player: { data: { item: hostItemFor(trackA) }, playing: true, progress: 1000, volume: 0.7 },
     });
-    const guestExt = await loadExtension({
-      settings: { mode: 'off', hostBase: daemonB.baseUrl, joinBase: daemonA.baseUrl, nodeName: 'tick-b' },
-      daemonBase: daemonB.baseUrl,
-      player: { data: { item: hostItemFor(trackB) }, playing: false, progress: 2000, volume: 0.7 },
-    });
-    const tickBoth = async () => {
-      for (let i = 0; i < 9; i += 1) {
-        hostExt.spicetify.state.progress += 150;
-        hostExt.spicetify.player.emit('onprogress');
-        guestExt.spicetify.state.progress += 150;
-        guestExt.spicetify.player.emit('onprogress');
-        await new Promise((resolve) => setTimeout(resolve, 120));
-      }
-    };
+    let guestExt;
     try {
+      guestExt = await loadExtension({
+        settings: { mode: 'off', hostBase: daemonB.baseUrl, joinBase: daemonA.baseUrl, nodeName: 'tick-b' },
+        daemonBase: daemonB.baseUrl,
+        player: { data: { item: hostItemFor(trackB) }, playing: false, progress: 2000, volume: 0.7 },
+      });
+      const tickBoth = async () => {
+        for (let i = 0; i < 9; i += 1) {
+          hostExt.spicetify.state.progress += 150;
+          hostExt.spicetify.player.emit('onprogress');
+          guestExt.spicetify.state.progress += 150;
+          guestExt.spicetify.player.emit('onprogress');
+          await new Promise((resolve) => setTimeout(resolve, 120));
+        }
+      };
       await waitUntil(() => hostExt.internals.status.actingAs === 'source', { label: 'host source' });
       await guestExt.internals.joinSession(daemonA.baseUrl);
       await waitUntil(() => guestExt.internals.status.actingAs === 'listener', { label: 'guest listener' });
@@ -836,8 +859,8 @@ describe('bidirectional takeover', () => {
       assert.equal(guestExt.internals.status.actingAs, 'source', 'PROGRESS must not flip the floor back');
       assert.equal(hostExt.internals.status.actingAs, 'listener');
     } finally {
+      guestExt?.internals.dispose();
       hostExt.internals.dispose();
-      guestExt.internals.dispose();
     }
   });
 
@@ -849,12 +872,13 @@ describe('bidirectional takeover', () => {
       daemonBase: daemonA.baseUrl,
       player: { data: { item: catalogItem(catalogA, 'Catalog A') }, playing: true, progress: 30000, volume: 0.7 },
     });
-    const guestExt = await loadExtension({
-      settings: { mode: 'off', hostBase: daemonB.baseUrl, joinBase: daemonA.baseUrl, nodeName: 'cat-b' },
-      daemonBase: daemonB.baseUrl,
-      player: { data: { item: catalogItem(catalogB, 'Catalog B') }, playing: false, progress: 0, volume: 0.7 },
-    });
+    let guestExt;
     try {
+      guestExt = await loadExtension({
+        settings: { mode: 'off', hostBase: daemonB.baseUrl, joinBase: daemonA.baseUrl, nodeName: 'cat-b' },
+        daemonBase: daemonB.baseUrl,
+        player: { data: { item: catalogItem(catalogB, 'Catalog B') }, playing: false, progress: 0, volume: 0.7 },
+      });
       await waitUntil(() => hostExt.internals.status.phase === 'hosting' && hostExt.internals.status.actingAs === 'source', {
         label: 'host catalog source',
       });
@@ -904,8 +928,8 @@ describe('bidirectional takeover', () => {
       assert.equal(guestExt.internals.status.actingAs, 'listener');
       assert.equal(guestExt.spicetify.state.playing, true);
     } finally {
+      guestExt?.internals.dispose();
       hostExt.internals.dispose();
-      guestExt.internals.dispose();
     }
   });
 });
